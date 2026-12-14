@@ -11,49 +11,95 @@
   <meta name="author" content="Sonal Makwana">
   <meta name="robots" content="index, follow">
 
+  <!-- Favicons & App Icons -->
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png">
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+
   <!-- Open Graph / Facebook -->
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://singer-portfolio.pages.dev/">
   <meta property="og:title" content="Sonal Makwana | Classical, Garba & Devotional Singer in Mumbai & Gujarat">
   <meta property="og:description" content="Official portfolio of Sonal Makwana, professional vocalist performing across Mumbai and Gujarat for Navratri Garba, Devotional Bhajans, and Wedding Sangeet.">
+  <meta property="og:image" content="https://singer-portfolio.pages.dev/brand-logo.png">
 
   <!-- Twitter Meta Tags -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Sonal Makwana | Classical, Garba & Devotional Singer in Mumbai & Gujarat">
   <meta name="twitter:description" content="Official portfolio of Sonal Makwana, professional vocalist performing across Mumbai and Gujarat for Navratri Garba, Devotional Bhajans, and Wedding Sangeet.">
+  <meta name="twitter:image" content="https://singer-portfolio.pages.dev/brand-logo.png">
 
   <!-- Schema.org JSON-LD Structured Data -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@type": "MusicGroup",
-    "name": "Sonal Makwana",
-    "genre": [
-      "Indian Classical",
-      "Bhajan",
-      "Santvani",
-      "Garba",
-      "Gujarati Folk",
-      "Semi-Classical"
-    ],
-    "areaServed": [
+    "@graph": [
       {
-        "@type": "City",
-        "name": "Mumbai"
+        "@type": "Organization",
+        "@id": "https://singer-portfolio.pages.dev/#organization",
+        "name": "Sonal Makwana",
+        "url": "https://singer-portfolio.pages.dev/",
+        "logo": {
+          "@type": "ImageObject",
+          "url": "https://singer-portfolio.pages.dev/brand-logo.png",
+          "width": 512,
+          "height": 512
+        },
+        "image": "https://singer-portfolio.pages.dev/brand-logo.png",
+        "sameAs": [
+          "https://www.instagram.com/makwanasonal789/",
+          "https://www.youtube.com/@SonalMakwana-zb7qc"
+        ]
       },
       {
-        "@type": "AdministrativeArea",
-        "name": "Maharashtra"
+        "@type": "Person",
+        "@id": "https://singer-portfolio.pages.dev/#person",
+        "name": "Sonal Makwana",
+        "url": "https://singer-portfolio.pages.dev/",
+        "image": "https://singer-portfolio.pages.dev/brand-logo.png",
+        "logo": "https://singer-portfolio.pages.dev/brand-logo.png",
+        "jobTitle": "Classical, Garba & Devotional Singer",
+        "sameAs": [
+          "https://www.instagram.com/makwanasonal789/",
+          "https://www.youtube.com/@SonalMakwana-zb7qc"
+        ]
       },
       {
-        "@type": "AdministrativeArea",
-        "name": "Gujarat"
+        "@type": "MusicGroup",
+        "name": "Sonal Makwana",
+        "logo": "https://singer-portfolio.pages.dev/brand-logo.png",
+        "image": "https://singer-portfolio.pages.dev/brand-logo.png",
+        "genre": [
+          "Indian Classical",
+          "Bhajan",
+          "Santvani",
+          "Garba",
+          "Gujarati Folk",
+          "Semi-Classical"
+        ],
+        "areaServed": [
+          {
+            "@type": "City",
+            "name": "Mumbai"
+          },
+          {
+            "@type": "AdministrativeArea",
+            "name": "Maharashtra"
+          },
+          {
+            "@type": "AdministrativeArea",
+            "name": "Gujarat"
+          }
+        ],
+        "url": "https://singer-portfolio.pages.dev/",
+        "sameAs": [
+          "https://www.instagram.com/makwanasonal789/",
+          "https://www.youtube.com/@SonalMakwana-zb7qc"
+        ]
       }
-    ],
-    "url": "https://singer-portfolio.pages.dev/",
-    "sameAs": [
-      "https://www.instagram.com/makwanasonal789/",
-      "https://www.youtube.com/@SonalMakwana-zb7qc"
     ]
   }
   </script>

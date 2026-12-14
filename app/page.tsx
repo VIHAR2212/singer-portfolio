@@ -918,14 +918,20 @@ export default function App() {
               : 'bg-[#0E0C0A]/70 backdrop-blur-sm border border-white/[0.08]'
           }`}
         >
-          {/* Monogram Brand Mark */}
+          {/* Brand Logo Mark */}
           <button 
             onClick={() => scrollToSection('hero')}
             className="group text-left focus:outline-none flex items-center gap-3 transition-transform duration-300 hover:-translate-y-[1px] active:scale-[0.98]"
             aria-label="Sonal Makwana Home"
           >
-            <div className="w-9 h-9 rounded-full border border-[#E5BE7A]/40 flex items-center justify-center bg-[#14110E] group-hover:border-[#E5BE7A] transition-colors">
-              <span className="font-serif-luxury text-sm font-bold text-[#E5BE7A]">SM</span>
+            <div className="w-10 h-10 rounded-full overflow-hidden border border-[#E5BE7A]/35 flex items-center justify-center bg-[#0B0905] group-hover:border-[#E5BE7A] transition-colors shrink-0">
+              <img
+                src="/brand-logo.png"
+                alt="Sonal Makwana Logo"
+                width={40}
+                height={40}
+                className="w-full h-full object-contain"
+              />
             </div>
             <span className="font-serif-luxury text-xl sm:text-2xl tracking-tight text-[#F5EBDD] font-normal leading-none group-hover:text-white transition-colors">
               Sonal Makwana

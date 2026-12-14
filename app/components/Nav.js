@@ -16,7 +16,16 @@ export default function Nav() {
   return (
     <>
       <header className="nav">
-        <a href="#top" className="nav-name display">{artist.name}</a>
+        <a href="#top" className="nav-name display inline-flex items-center gap-2.5">
+          <img
+            src="/brand-logo.png"
+            alt="Sonal Makwana Logo"
+            width={36}
+            height={36}
+            className="w-9 h-9 rounded-full object-contain border border-[#E5BE7A]/35 bg-[#0B0905] shrink-0"
+          />
+          <span>{artist.name}</span>
+        </a>
         <nav className="nav-links" aria-label="Main">
           {links.map((l) => (
             <a key={l.href} href={l.href}>{l.label}</a>
