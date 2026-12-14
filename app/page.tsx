@@ -1,14 +1,16 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import Image from 'next/image';
 import Lenis from 'lenis';
 import dynamic from 'next/dynamic';
 import type { Testimonial } from '@/components/ui/circular-testimonials';
-import { CelestialMandala } from '@/components/ui/celestial-mandala';
 import MusicalPreloader from '@/components/MusicalPreloader';
-import DustParticles from '@/components/DustParticles';
 import HeroTrilingualTitle from '@/components/HeroTrilingualTitle';
+import ScrollChoreographyCanvas from '@/components/ScrollChoreographyCanvas';
+import { SwaraFeedbackBadge } from '@/components/SitarAudioControls';
+import { sitarAudio, type SitarAudioStatus } from '@/lib/sitar-audio';
+import type { RagaNote } from '@/lib/stage-choreography';
 
 const CircularTestimonials = dynamic(
   () => import('@/components/ui/circular-testimonials'),
@@ -248,17 +250,7 @@ function LuxuryReveal({
   );
 }
 
-// Handcrafted Sacred Celestial Classical Mandala for Hero with Counter-Rotating Kinetics
-function HeroMandala() {
-  return (
-    <div 
-      className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] h-[340px] xs:w-[440px] xs:h-[440px] sm:w-[620px] sm:h-[620px] md:w-[780px] md:h-[780px] lg:w-[920px] lg:h-[920px] xl:w-[980px] xl:h-[980px] pointer-events-none z-0 select-none flex items-center justify-center overflow-visible"
-      aria-hidden="true"
-    >
-      <CelestialMandala opacity={0.22} speedMultiplier={1.2} />
-    </div>
-  );
-}
+
 
 class AmbientTanpuraEngine {
   ctx: AudioContext | null = null;
@@ -343,6 +335,60 @@ export default function App() {
   const [loadAudioPlayer, setLoadAudioPlayer] = useState(false);
   const tanpuraEngineRef = useRef<AmbientTanpuraEngine | null>(null);
   const audioIframeRef = useRef<HTMLIFrameElement>(null);
+
+  // Interactive Scroll & Hover Sitar Audio State (Tone.js)
+  const [sitarAudioStatus, setSitarAudioStatus] = useState<SitarAudioStatus>('locked');
+  const [activeSwara, setActiveSwara] = useState<RagaNote | null>(null);
+  const [swaraBadgeVisible, setSwaraBadgeVisible] = useState(false);
+  const swaraTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const externalSitarPluckRef = useRef<((stringIndex: number, intensity?: number) => void) | null>(null);
+
+  const showSwaraFeedback = useCallback((note: RagaNote) => {
+    setActiveSwara(note);
+    setSwaraBadgeVisible(true);
+    if (swaraTimeoutRef.current) {
+      clearTimeout(swaraTimeoutRef.current);
+    }
+    swaraTimeoutRef.current = setTimeout(() => {
+      setSwaraBadgeVisible(false);
+    }, 1850);
+  }, []);
+
+  const handleSitarNotePlucked = useCallback(
+    (note: RagaNote) => {
+      showSwaraFeedback(note);
+    },
+    [showSwaraFeedback]
+  );
+
+  // Automatically initialize & unlock Tone.js sitar audio silently on the first user interaction
+  useEffect(() => {
+    let unlocked = false;
+    const handleFirstGesture = () => {
+      if (unlocked) return;
+      unlocked = true;
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('touchstart', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+      void sitarAudio.enable().then((nextStatus) => {
+        setSitarAudioStatus(nextStatus);
+      });
+    };
+
+    window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
+    window.addEventListener('touchstart', handleFirstGesture, { passive: true });
+    window.addEventListener('keydown', handleFirstGesture, { passive: true });
+
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('touchstart', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+      if (swaraTimeoutRef.current) {
+        clearTimeout(swaraTimeoutRef.current);
+      }
+      sitarAudio.dispose();
+    };
+  }, []);
 
   // Gallery & Lightbox State
   const [activeLightboxIndex, setActiveLightboxIndex] = useState<number | null>(null);
@@ -612,7 +658,7 @@ export default function App() {
   };
 
   return (
-    <div className="relative min-h-screen bg-[#0B0705] text-[#E8DDCB] selection:bg-[#E5BE7A]/25 selection:text-[#FFF7ED] font-['Outfit',sans-serif] overflow-x-hidden antialiased">
+    <div className="relative min-h-screen bg-[#14110e] text-[#E8DDCB] selection:bg-[#E5BE7A]/25 selection:text-[#FFF7ED] font-['Outfit',sans-serif] overflow-x-hidden antialiased">
       {/* Bespoke Responsive Musical Preloader */}
       <MusicalPreloader />
       
@@ -897,34 +943,34 @@ export default function App() {
         }
       `}</style>
 
-      {/* Handcrafted Indian Luxury Background Layers */}
-      <div className="fixed inset-0 pointer-events-none z-0 bg-indian-textile" />
-      <div className="fixed inset-0 pointer-events-none z-0 bg-handmade-paper" />
-      <div className="fixed inset-0 pointer-events-none z-0 organic-shadows" />
-      <div className="fixed inset-0 pointer-events-none z-0 bg-bronze-foil-edges" />
-      <DustParticles />
+      {/* Two-Stage Scroll-Choreographed HTML5 Canvas Background (Golden Padma Lotus -> 7 Slanted Sitar Strings) */}
+      <ScrollChoreographyCanvas
+        sectionOneId="artiste"
+        onNotePlucked={handleSitarNotePlucked}
+        externalPluckRef={externalSitarPluckRef}
+      />
 
       {/* Floating Navbar (0.05s-0.75s fade in first) */}
       <motion.header 
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.8, ease: LUXURY_EASE, delay: 0.05 }}
-        className="fixed top-5 left-0 right-0 z-50 px-4 md:px-8 will-change-transform"
+        className="fixed top-5 left-0 right-0 z-50 px-4 md:px-6 will-change-transform"
       >
         <div 
-          className={`max-w-6xl mx-auto px-5 md:px-8 py-3.5 flex items-center justify-between transition-all duration-400 rounded-none md:rounded-full ${
+          className={`max-w-6xl mx-auto px-5 md:px-8 py-3 flex items-center justify-between transition-all duration-400 rounded-none md:rounded-full ${
             isScrolled 
-              ? 'bg-[#090807]/90 backdrop-blur-md border border-[#E5BE7A]/25 shadow-2xl shadow-black/90 py-3' 
-              : 'bg-[#0E0C0A]/70 backdrop-blur-sm border border-white/[0.08]'
+              ? 'bg-[#14110e]/92 backdrop-blur-md border border-[#e2c16b]/25 shadow-2xl shadow-black/90 py-2.5' 
+              : 'bg-[#14110e]/75 backdrop-blur-sm border border-white/[0.08]'
           }`}
         >
           {/* Brand Logo Mark */}
           <button 
             onClick={() => scrollToSection('hero')}
-            className="group text-left focus:outline-none flex items-center gap-3 transition-transform duration-300 hover:-translate-y-[1px] active:scale-[0.98]"
+            className="group text-left focus:outline-none flex items-center gap-3 transition-transform duration-300 hover:-translate-y-[1px] active:scale-[0.98] shrink-0"
             aria-label="Sonal Makwana Home"
           >
-            <div className="w-10 h-10 rounded-full overflow-hidden border border-[#E5BE7A]/35 flex items-center justify-center bg-[#0B0905] group-hover:border-[#E5BE7A] transition-colors shrink-0">
+            <div className="w-9 h-9 md:w-10 md:h-10 rounded-full overflow-hidden border border-[#E5BE7A]/35 flex items-center justify-center bg-[#0B0905] group-hover:border-[#E5BE7A] transition-colors shrink-0">
               <img
                 src="/brand-logo.png"
                 alt="Sonal Makwana Logo"
@@ -933,13 +979,13 @@ export default function App() {
                 className="w-full h-full object-contain"
               />
             </div>
-            <span className="font-serif-luxury text-xl sm:text-2xl tracking-tight text-[#F5EBDD] font-normal leading-none group-hover:text-white transition-colors">
+            <span className="font-serif-luxury text-xl md:text-2xl tracking-tight text-[#F5EBDD] font-normal leading-none group-hover:text-white transition-colors whitespace-nowrap">
               Sonal Makwana
             </span>
           </button>
 
           {/* Desktop Navigation Links */}
-          <nav className="hidden md:flex items-center gap-7 text-xs lg:text-[13px] uppercase tracking-[0.16em] text-[#C4B7A5] font-normal">
+          <nav className="hidden md:flex items-center gap-7 lg:gap-8 text-xs uppercase tracking-[0.16em] text-[#C4B7A5] font-normal">
             {[
               { id: 'artiste', label: 'About' },
               { id: 'soundscapes', label: 'Music' },
@@ -951,33 +997,30 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => scrollToSection(item.id)}
-                className="hover:text-[#F5EBDD] transition-colors editorial-link py-1 font-medium"
+                className="hover:text-[#F5EBDD] transition-colors editorial-link py-1 font-medium whitespace-nowrap"
               >
                 {item.label}
               </button>
             ))}
           </nav>
 
-          {/* Right Controls: Book Show Button + Mobile Menu Toggle */}
-          <div className="flex items-center gap-4">
-            {/* Direct Booking Action */}
-            <button
-              onClick={() => scrollToSection('booking')}
-              className="group hidden sm:flex items-center gap-2 px-5 py-2 bg-gradient-to-r from-[#E5BE7A] to-[#C89B56] text-[#090807] text-xs lg:text-[13px] uppercase tracking-[0.15em] font-semibold rounded-full hover:brightness-110 hover:-translate-y-[2px] active:scale-[0.98] transition-all duration-300 shadow-md shadow-[#E5BE7A]/10"
-            >
-              <span>Book a Show</span>
-              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-[6px] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]" />
-            </button>
+          {/* Direct Booking Action */}
+          <button
+            onClick={() => scrollToSection('booking')}
+            className="group hidden md:flex items-center gap-2 px-5 py-2 bg-gradient-to-r from-[#E5BE7A] to-[#C89B56] text-[#090807] text-xs uppercase tracking-[0.14em] font-semibold rounded-full hover:brightness-110 hover:-translate-y-[2px] active:scale-[0.98] transition-all duration-300 shadow-md shadow-[#E5BE7A]/10 whitespace-nowrap"
+          >
+            <span>Book a Show</span>
+            <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-[6px] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]" />
+          </button>
 
-            {/* Mobile Hamburger Toggle */}
-            <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="md:hidden text-xs sm:text-sm uppercase tracking-wider text-[#E8DDCB] font-medium p-2 focus:outline-none"
-              aria-label="Toggle Navigation Menu"
-            >
-              {mobileMenuOpen ? <X className="w-5 h-5 text-[#E5BE7A]" /> : 'MENU'}
-            </button>
-          </div>
+          {/* Mobile Hamburger Toggle */}
+          <button
+            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+            className="md:hidden text-sm uppercase tracking-wider text-[#E8DDCB] font-medium p-2 focus:outline-none shrink-0"
+            aria-label="Toggle Navigation Menu"
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5 text-[#E5BE7A]" /> : 'MENU'}
+          </button>
         </div>
       </motion.header>
 
@@ -989,7 +1032,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -15 }}
             transition={{ duration: 0.25, ease: LUXURY_EASE }}
-            className="fixed inset-0 z-40 bg-[#0B0705]/98 backdrop-blur-xl flex flex-col justify-between p-8 pt-28 md:hidden"
+            className="fixed inset-0 z-40 bg-[#14110e]/98 backdrop-blur-xl flex flex-col justify-between p-8 pt-28 lg:hidden"
           >
             <div className="space-y-6">
               <div className="flex items-center gap-2.5 text-xs uppercase tracking-[0.2em] text-[#E5BE7A] font-medium">
@@ -1053,13 +1096,13 @@ export default function App() {
         )}
       </AnimatePresence>
 
+      {/* Main Content Layer above fixed Canvas */}
+      <main className="relative z-10">
       {/* Hero Section */}
       <section 
         id="hero" 
         className="relative min-h-[90vh] flex flex-col justify-center pt-28 md:pt-36 pb-16 px-6 md:px-12 max-w-7xl mx-auto w-full overflow-hidden"
       >
-        {/* Sacred Circular Indian Classical Mandala Watermark (6-8% opacity, slowly breathes) */}
-        <HeroMandala />
 
         {/* Central Master Composition: Title, Narrative & Double-Bezel Framed Portrait */}
         <div className="py-6 md:py-10 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center relative z-10">
@@ -2038,6 +2081,14 @@ export default function App() {
           </div>
         </div>
       </footer>
+      </main>
+
+      {/* Subtle Floating Bottom-Right Swara Feedback Badge */}
+      <SwaraFeedbackBadge
+        activeNote={activeSwara}
+        visible={swaraBadgeVisible}
+        audioStatus={sitarAudioStatus}
+      />
 
       {/* Lightbox Modal (Dynamically Loaded) */}
       {activeLightboxIndex !== null && (
