@@ -7,10 +7,13 @@ import {
   type PetalSpec,
   type StamenSpec,
   type GlitterParticle,
-  type LotusWindState,
+  type IdleMotionSample,
+  LOTUS_TIER_COUNTS,
   clamp,
   smoothstep,
+  computeLotusCenterY,
   computeStageChoreography,
+  computePetalIdleMotion,
   createInitialLotusWindState,
   stepLotusWindBend,
   localPetalToScreen,
@@ -34,21 +37,24 @@ export interface ScrollChoreographyCanvasProps {
 
 /**
  * Evaluates a point and perpendicular unit normal along a petal's flexing cantilever spine.
- * At u = 0 (attached base) bend is 0; at u = 1 (petal tip) bend is 100% (`u^2` beam curve).
+ * Combines scroll-driven aerodynamic wind-bend, gentle idle breathing/breeze sway,
+ * and subtle botanical acuminate tip recurve near u > 0.62.
  */
 function sampleBentSpine(
   innerR: number,
   len: number,
   bendX: number,
   bendY: number,
-  tipAsymPx: number,
+  tipRecurvePx: number,
   u: number
 ) {
   const b = u * u;
-  const x = bendX * b + tipAsymPx * u * u;
+  const recurve = u > 0.62 ? Math.pow((u - 0.62) / 0.38, 2.15) * tipRecurvePx : 0;
+  const x = bendX * b + recurve;
   const y = -(innerR + len * u) + bendY * b;
 
-  const dx = 2 * u * (bendX + tipAsymPx);
+  const dRecurve = u > 0.62 ? (2.15 / 0.38) * Math.pow((u - 0.62) / 0.38, 1.15) * tipRecurvePx : 0;
+  const dx = 2 * u * bendX + dRecurve;
   const dy = -len + 2 * u * bendY;
   const dLen = Math.hypot(dx, dy) || 1;
   const nx = -dy / dLen;
@@ -58,74 +64,194 @@ function sampleBentSpine(
 }
 
 /**
- * Botanical Padma petal width envelope (0..1) along normalized axis u (0 = base, 1 = ogee tip).
+ * Fuller botanical Padma spoon-cupped petal width envelope (0..1) along normalized axis u:
+ * - Narrow sculpted claw base (u = 0)
+ * - Lush rounded spoon-cupped belly peaking around u = 0.44..0.54
+ * - Authentic Indian ogee shoulder curving cleanly into a delicate acuminate tip (u = 1)
  */
 function petalWidthProfile(u: number): number {
-  if (u <= 0) return 0.36;
+  if (u <= 0) return 0.26;
   if (u >= 1) return 0;
-  if (u < 0.36) {
-    const t = u / 0.36;
-    return 0.36 + 0.64 * Math.sin(t * Math.PI * 0.5);
+  if (u < 0.44) {
+    const t = u / 0.44;
+    return 0.26 + 0.74 * Math.pow(Math.sin(t * Math.PI * 0.5), 0.78);
   }
-  const t = (u - 0.36) / 0.64;
-  const arch = Math.pow(Math.cos(t * Math.PI * 0.5), 1.18);
-  const ogeePinch = 1 - 0.14 * Math.sin(t * Math.PI);
-  return Math.max(0, arch * ogeePinch);
+  const t = (u - 0.44) / 0.56;
+  const shoulder = Math.pow(Math.cos(t * Math.PI * 0.5), 1.04);
+  const acuminateTip = 1 - 0.22 * Math.pow(t, 1.85) * Math.sin(t * Math.PI);
+  return Math.max(0, shoulder * acuminateTip);
+}
+
+// Reusable scratch array so we do zero per-petal GC allocations
+const SPINE_SAMPLES = 6;
+const SPINE_BUF = Array.from({ length: SPINE_SAMPLES + 1 }, () => ({
+  x: 0,
+  y: 0,
+  nx: 0,
+  ny: 0,
+  wL: 0,
+  wR: 0,
+}));
+
+const TIER_BASE_INNER = [0.39, 0.32, 0.25, 0.2, 0.16] as const;
+const TIER_BASE_OUTER = [1.06, 0.9, 0.74, 0.58, 0.43] as const;
+const TIER_BASE_HALF_W = [0.228, 0.224, 0.212, 0.192, 0.166] as const;
+
+const TIER_GRADIENT_STOPS: ReadonlyArray<readonly [string, string, string, string, string, string]> = [
+  ["#050301", "#140c05", "#311f0e", "#6a491d", "#b08435", "#e3c169"],
+  ["#070402", "#1a1007", "#3f2912", "#805b24", "#c59743", "#ecd07f"],
+  ["#090502", "#221509", "#4f3417", "#976d2d", "#d7aa52", "#f4da90"],
+  ["#0c0703", "#2b1a0b", "#5d3d1b", "#ab7e36", "#e2b860", "#fae4a4"],
+  ["#100904", "#35210e", "#6b4820", "#be9040", "#eec974", "#fff2c2"],
+];
+
+interface CachedLotusBrushes {
+  longitudinal: CanvasGradient[];
+  cupLeftLit: CanvasGradient[];
+  cupRightLit: CanvasGradient[];
+  outerShadow: CanvasGradient;
+  tierShadows: CanvasGradient[];
+  tierShadowRadii: number[];
 }
 
 /**
- * Renders one sculpted 3D metallic gold botanical lotus petal with ZERO `ctx.clip()` and ZERO `shadowBlur`
- * for silky 60fps performance across both GPU and CPU renderers:
- * - Soft dark ambient-occlusion underside cast shadow
- * - Deep espresso-bronze to burnished antique-gold longitudinal metallic gradient
- * - 3D cupped cross-lighting gradient (deep bronze side troughs + bright brushed-gold dorsal ridge + rim catchlight)
- * - 5–7 dynamically deforming curved longitudinal botanical veins following the bent geometry
- * - Crisp metallic gold rim bevel, lit-edge catchlight, and gleaming gold apex bead
+ * Pre-allocates all 5-tier metallic bronze-to-gold gradients, 3D cupped cross-lighting gradients,
+ * and inter-tier ambient-occlusion radial gradients ONCE per resize — eliminating 110+ gradient
+ * allocations per frame for buttery-smooth GPU and CPU rendering.
+ */
+function buildCachedLotusBrushes(
+  ctx: CanvasRenderingContext2D,
+  baseRadius: number
+): CachedLotusBrushes {
+  const longitudinal: CanvasGradient[] = [];
+  const cupLeftLit: CanvasGradient[] = [];
+  const cupRightLit: CanvasGradient[] = [];
+
+  for (let tier = 0; tier < 5; tier++) {
+    const innerR = baseRadius * TIER_BASE_INNER[tier];
+    const outerR = baseRadius * TIER_BASE_OUTER[tier];
+    const halfW = baseRadius * TIER_BASE_HALF_W[tier] * 1.06;
+    const stops = TIER_GRADIENT_STOPS[tier];
+
+    // Deep basal root shadow pocket integrated smoothly into longitudinal metallic gold gradient
+    const baseGrad = ctx.createLinearGradient(0, -innerR, 0, -outerR);
+    baseGrad.addColorStop(0, stops[0]);
+    baseGrad.addColorStop(0.14, stops[1]);
+    baseGrad.addColorStop(0.32, stops[2]);
+    baseGrad.addColorStop(0.58, stops[3]);
+    baseGrad.addColorStop(0.84, stops[4]);
+    baseGrad.addColorStop(1, stops[5]);
+    longitudinal.push(baseGrad);
+
+    const ridgeAlpha = clamp(0.35 + tier * 0.04, 0.34, 0.52);
+
+    const gLeft = ctx.createLinearGradient(-halfW, 0, halfW, 0);
+    gLeft.addColorStop(0, "rgba(255, 245, 206, 0.36)");
+    gLeft.addColorStop(0.15, "rgba(8, 5, 2, 0.58)");
+    gLeft.addColorStop(0.3, "rgba(182, 136, 56, 0.16)");
+    gLeft.addColorStop(0.42, `rgba(255, 245, 208, ${ridgeAlpha})`);
+    gLeft.addColorStop(0.6, "rgba(164, 120, 48, 0.14)");
+    gLeft.addColorStop(0.86, "rgba(7, 4, 2, 0.62)");
+    gLeft.addColorStop(1, "rgba(255, 245, 206, 0.10)");
+    cupLeftLit.push(gLeft);
+
+    const gRight = ctx.createLinearGradient(-halfW, 0, halfW, 0);
+    gRight.addColorStop(0, "rgba(255, 245, 206, 0.10)");
+    gRight.addColorStop(0.14, "rgba(7, 4, 2, 0.62)");
+    gRight.addColorStop(0.4, "rgba(164, 120, 48, 0.14)");
+    gRight.addColorStop(0.58, `rgba(255, 245, 208, ${ridgeAlpha})`);
+    gRight.addColorStop(0.7, "rgba(182, 136, 56, 0.16)");
+    gRight.addColorStop(0.85, "rgba(8, 5, 2, 0.58)");
+    gRight.addColorStop(1, "rgba(255, 245, 206, 0.36)");
+    cupRightLit.push(gRight);
+  }
+
+  const makeAO = (r: number, strength: number) => {
+    const ao = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r);
+    ao.addColorStop(0, `rgba(4, 2, 1, ${strength})`);
+    ao.addColorStop(0.6, `rgba(7, 4, 2, ${strength * 0.74})`);
+    ao.addColorStop(1, "rgba(7, 4, 2, 0)");
+    return ao;
+  };
+
+  const outerShadow = makeAO(baseRadius * 1.14, 0.56);
+  const tierShadowRadii = [
+    baseRadius * 0.94,
+    baseRadius * 0.78,
+    baseRadius * 0.62,
+    baseRadius * 0.46,
+    baseRadius * 0.3,
+  ];
+  const tierShadowStrengths = [0.62, 0.68, 0.74, 0.78, 0.84];
+  const tierShadows = tierShadowRadii.map((r, idx) => makeAO(r, tierShadowStrengths[idx]));
+
+  return {
+    longitudinal,
+    cupLeftLit,
+    cupRightLit,
+    outerShadow,
+    tierShadows,
+    tierShadowRadii,
+  };
+}
+
+/**
+ * Renders one sculpted 3D metallic gold botanical lotus petal with ZERO per-frame gradient
+ * allocations, ZERO `ctx.clip()`, and ZERO `shadowBlur`:
+ * - Sculpted underside ambient-occlusion cast shadow
+ * - 5-tier burnished bronze-to-gold gradient with deep basal root shadow pocket
+ * - 3D cupped cross-lighting gradient (deep side troughs + luminous brushed-gold dorsal ridge)
+ * - Traveling metallic gold sheen modulating double-beveled rim catchlights & dorsal midrib gleam
+ * - Dynamically deforming curved longitudinal botanical veins
+ * - Gleaming gold apex pearl catchlight
  */
 function drawSculpted3DPetal(
   ctx: CanvasRenderingContext2D,
   petal: PetalSpec,
-  baseRadius: number
+  baseRadius: number,
+  idle: IdleMotionSample,
+  brushes: CachedLotusBrushes
 ): { tipLocalX: number; tipLocalY: number } {
   const innerR = baseRadius * petal.innerRatio;
-  const outerR = baseRadius * petal.outerRatio;
-  const len = outerR - innerR;
-  const halfW = baseRadius * petal.halfWidthRatio;
-  const tipAsymPx = halfW * petal.tipAsymmetry;
+  const baseOuterR = baseRadius * petal.outerRatio;
+  const len = (baseOuterR - innerR) * idle.bloomLengthScale;
+  const halfW = baseRadius * petal.halfWidthRatio * (1 + idle.bloomWave * 0.024);
+  const tipRecurvePx = halfW * petal.tipRecurve;
 
-  const samples = 8;
-  const spinePts: Array<{ x: number; y: number; nx: number; ny: number; wL: number; wR: number }> = [];
+  const totalBendX = petal.bendX + idle.idleBendX;
+  const totalBendY = petal.bendY + idle.idleBendY;
 
-  for (let i = 0; i <= samples; i++) {
-    const u = i / samples;
-    const sp = sampleBentSpine(innerR, len, petal.bendX, petal.bendY, tipAsymPx, u);
+  for (let i = 0; i <= SPINE_SAMPLES; i++) {
+    const u = i / SPINE_SAMPLES;
+    const sp = sampleBentSpine(innerR, len, totalBendX, totalBendY, tipRecurvePx, u);
     const prof = petalWidthProfile(u);
-    spinePts.push({
-      ...sp,
-      wL: halfW * prof * petal.leftFullness,
-      wR: halfW * prof * petal.rightFullness,
-    });
+    const slot = SPINE_BUF[i];
+    slot.x = sp.x;
+    slot.y = sp.y;
+    slot.nx = sp.nx;
+    slot.ny = sp.ny;
+    slot.wL = halfW * prof * petal.leftFullness;
+    slot.wR = halfW * prof * petal.rightFullness;
   }
 
-  const tip = spinePts[samples];
-  const mid = spinePts[4];
+  const tip = SPINE_BUF[SPINE_SAMPLES];
 
-  const tracePetalOutline = (offsetX = 0, offsetY = 0, widthScale = 1) => {
+  const tracePetalOutline = (offsetX = 0, offsetY = 0, widthScale = 1, insetStart = 0) => {
     ctx.beginPath();
-    const p0 = spinePts[0];
+    const p0 = SPINE_BUF[insetStart];
     ctx.moveTo(
       p0.x - p0.nx * p0.wL * widthScale + offsetX,
       p0.y - p0.ny * p0.wL * widthScale + offsetY
     );
-    for (let i = 1; i <= samples; i++) {
-      const p = spinePts[i];
+    for (let i = insetStart + 1; i <= SPINE_SAMPLES; i++) {
+      const p = SPINE_BUF[i];
       ctx.lineTo(
         p.x - p.nx * p.wL * widthScale + offsetX,
         p.y - p.ny * p.wL * widthScale + offsetY
       );
     }
-    for (let i = samples - 1; i >= 0; i--) {
-      const p = spinePts[i];
+    for (let i = SPINE_SAMPLES - 1; i >= insetStart; i--) {
+      const p = SPINE_BUF[i];
       ctx.lineTo(
         p.x + p.nx * p.wR * widthScale + offsetX,
         p.y + p.ny * p.wR * widthScale + offsetY
@@ -134,195 +260,196 @@ function drawSculpted3DPetal(
     ctx.closePath();
   };
 
-  // Global warm studio light from upper-left (-2.35 rad)
   const localLightAngle = -2.35 - petal.theta;
   const lightSide = Math.cos(localLightAngle);
-  const tierLightBoost = petal.tier * 0.085 + petal.shadeBias;
+  const sheenBoost = (idle.sheenWave + 1) * 0.5;
 
   // 1. Sculpted underside ambient-occlusion cast shadow
-  const shOffX = Math.sin(petal.theta) * 3.8 + petal.bendX * 0.12;
-  const shOffY = Math.cos(petal.theta) * 3.8 + 2.4;
+  const shOffX = Math.sin(petal.theta) * 3.8 + totalBendX * 0.11;
+  const shOffY = Math.cos(petal.theta) * 3.8 + 2.6;
   tracePetalOutline(shOffX, shOffY, 1.045);
-  ctx.fillStyle = "rgba(4, 2, 1, 0.62)";
+  ctx.fillStyle = "rgba(4, 2, 1, 0.64)";
   ctx.fill();
 
-  // 2. Base metallic longitudinal gradient (deep bronze AO root -> antique gold -> warm champagne tip)
-  const baseGrad = ctx.createLinearGradient(0, -innerR, tip.x, tip.y);
-  if (petal.tier === 0) {
-    baseGrad.addColorStop(0, "#100a05");
-    baseGrad.addColorStop(0.26, "#2c1d0e");
-    baseGrad.addColorStop(0.58, "#67481e");
-    baseGrad.addColorStop(0.85, "#b38739");
-    baseGrad.addColorStop(1, "#e5c570");
-  } else if (petal.tier === 1) {
-    baseGrad.addColorStop(0, "#150e07");
-    baseGrad.addColorStop(0.26, "#3d2812");
-    baseGrad.addColorStop(0.58, "#825d25");
-    baseGrad.addColorStop(0.85, "#c89c47");
-    baseGrad.addColorStop(1, "#efd385");
-  } else if (petal.tier === 2) {
-    baseGrad.addColorStop(0, "#1c1209");
-    baseGrad.addColorStop(0.24, "#4f3518");
-    baseGrad.addColorStop(0.56, "#9a702f");
-    baseGrad.addColorStop(0.85, "#daaf56");
-    baseGrad.addColorStop(1, "#f6df98");
-  } else {
-    baseGrad.addColorStop(0, "#24170b");
-    baseGrad.addColorStop(0.24, "#61421d");
-    baseGrad.addColorStop(0.55, "#b18439");
-    baseGrad.addColorStop(0.85, "#e6c068");
-    baseGrad.addColorStop(1, "#fcebb4");
+  // 2. Longitudinal metallic gold + basal root shadow pocket (cached per-tier brush)
+  tracePetalOutline(0, 0, 1);
+  ctx.fillStyle = brushes.longitudinal[petal.tier];
+  ctx.fill();
+
+  // 3. 3D Cupped Cross-Lighting (cached per-tier left/right studio light brush, same active path)
+  ctx.fillStyle = lightSide < 0 ? brushes.cupLeftLit[petal.tier] : brushes.cupRightLit[petal.tier];
+  ctx.fill();
+
+  // 4. Traveling metallic gold sheen wash (subtle warm specular shimmer gliding across tiers)
+  if (sheenBoost > 0.35) {
+    ctx.fillStyle = `rgba(255, 240, 188, ${(sheenBoost - 0.35) * 0.16})`;
+    ctx.fill();
   }
 
-  tracePetalOutline(0, 0, 1);
-  ctx.fillStyle = baseGrad;
-  ctx.fill();
-
-  // 3. 3D Cupped Cross-Lighting Gradient painted cleanly over the exact same petal silhouette (no clip needed!)
-  const gx1 = mid.x - mid.nx * halfW * 1.02;
-  const gy1 = mid.y - mid.ny * halfW * 1.02;
-  const gx2 = mid.x + mid.nx * halfW * 1.02;
-  const gy2 = mid.y + mid.ny * halfW * 1.02;
-  const cupGrad = ctx.createLinearGradient(gx1, gy1, gx2, gy2);
-
-  const ridgePos = clamp(0.5 + lightSide * 0.14, 0.34, 0.66);
-  const leftLitBoost = lightSide < 0 ? 0.28 : 0.06;
-  const rightLitBoost = lightSide >= 0 ? 0.28 : 0.06;
-
-  cupGrad.addColorStop(0, `rgba(255, 242, 198, ${leftLitBoost})`);
-  cupGrad.addColorStop(0.15, "rgba(8, 5, 2, 0.56)");
-  cupGrad.addColorStop(clamp(ridgePos - 0.14, 0.18, 0.45), "rgba(176, 132, 54, 0.14)");
-  cupGrad.addColorStop(
-    ridgePos,
-    `rgba(255, 243, 202, ${clamp(0.35 + tierLightBoost * 0.45, 0.22, 0.5)})`
-  );
-  cupGrad.addColorStop(clamp(ridgePos + 0.15, 0.55, 0.82), "rgba(160, 118, 46, 0.12)");
-  cupGrad.addColorStop(0.85, "rgba(7, 4, 2, 0.6)");
-  cupGrad.addColorStop(1, `rgba(255, 242, 198, ${rightLitBoost})`);
-
-  ctx.fillStyle = cupGrad;
-  ctx.fill();
-
-  // 4. Crisp metallic gold outer rim bevel (same active path)
-  ctx.strokeStyle = petal.tier >= 2 ? "rgba(246, 222, 152, 0.88)" : "rgba(226, 193, 107, 0.78)";
-  ctx.lineWidth = petal.tier >= 2 ? 1.15 : 1.0;
+  // 5. Outer Crisp Antique-Gold Bevel Rim (first bevel)
+  ctx.strokeStyle =
+    petal.tier >= 3
+      ? `rgba(250, 228, 162, ${0.84 + sheenBoost * 0.12})`
+      : `rgba(226, 193, 107, ${0.74 + sheenBoost * 0.12})`;
+  ctx.lineWidth = petal.tier >= 3 ? 1.15 : 1.0;
   ctx.lineJoin = "round";
   ctx.stroke();
 
-  // 5. Fine curved longitudinal veins deforming dynamically with bent petal geometry
-  const veinFractions =
-    petal.tier <= 1 ? [-0.64, -0.38, -0.17, 0, 0.17, 0.38, 0.64] : [-0.48, -0.22, 0, 0.22, 0.48];
-  for (const frac of veinFractions) {
-    const isMidrib = frac === 0;
-    const startIdx = isMidrib ? 1 : Math.abs(frac) > 0.45 ? 2 : 1;
-    const endIdx = isMidrib ? samples : Math.abs(frac) > 0.45 ? samples - 2 : samples - 1;
+  // 6. Inner Double-Bevel Specular Groove Rim (inset 90% contour for chased-gold craftsmanship)
+  tracePetalOutline(0, 0, 0.9, 1);
+  ctx.strokeStyle = `rgba(255, 242, 196, ${0.2 + sheenBoost * 0.16})`;
+  ctx.lineWidth = 0.65;
+  ctx.stroke();
 
-    ctx.beginPath();
+  // 7. Batched fine curved longitudinal botanical veins deforming dynamically with bent geometry
+  const sideFracs = petal.tier <= 1 ? [-0.62, -0.35, 0.35, 0.62] : [-0.45, 0.45];
+  ctx.beginPath();
+  for (let f = 0; f < sideFracs.length; f++) {
+    const frac = sideFracs[f];
+    const startIdx = Math.abs(frac) > 0.5 ? 2 : 1;
+    const endIdx = Math.abs(frac) > 0.5 ? SPINE_SAMPLES - 1 : SPINE_SAMPLES;
     for (let i = startIdx; i <= endIdx; i++) {
-      const sp = spinePts[i];
+      const sp = SPINE_BUF[i];
       const w = frac < 0 ? sp.wL : sp.wR;
       const vx = sp.x + sp.nx * (w * frac);
       const vy = sp.y + sp.ny * (w * frac);
       if (i === startIdx) ctx.moveTo(vx, vy);
       else ctx.lineTo(vx, vy);
     }
-
-    if (isMidrib) {
-      ctx.strokeStyle = "rgba(38, 24, 9, 0.45)";
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-
-      ctx.strokeStyle = "rgba(255, 243, 204, 0.58)";
-      ctx.lineWidth = 0.78;
-      ctx.stroke();
-    } else {
-      const alpha = Math.abs(frac) > 0.45 ? 0.18 : 0.28;
-      ctx.strokeStyle = `rgba(244, 218, 146, ${alpha})`;
-      ctx.lineWidth = Math.abs(frac) > 0.45 ? 0.48 : 0.62;
-      ctx.stroke();
-    }
   }
+  ctx.strokeStyle = `rgba(245, 219, 148, ${0.24 + sheenBoost * 0.08})`;
+  ctx.lineWidth = 0.58;
+  ctx.stroke();
 
-  // 6. Bright specular rim catchlight on the lit cupped edge
+  // Central sculpted midrib vein (dark recessed groove + gleaming dorsal spine)
+  ctx.beginPath();
+  for (let i = 1; i <= SPINE_SAMPLES; i++) {
+    const sp = SPINE_BUF[i];
+    if (i === 1) ctx.moveTo(sp.x, sp.y);
+    else ctx.lineTo(sp.x, sp.y);
+  }
+  ctx.strokeStyle = "rgba(34, 21, 7, 0.46)";
+  ctx.lineWidth = 1.55;
+  ctx.stroke();
+  ctx.strokeStyle = `rgba(255, 244, 206, ${0.52 + sheenBoost * 0.2})`;
+  ctx.lineWidth = 0.78;
+  ctx.stroke();
+
+  // 8. Bright Specular Rim Catchlight along the studio-lit cupped edge + gleaming gold apex bead
   ctx.beginPath();
   const litSign = lightSide < 0 ? -1 : 1;
-  for (let i = 2; i <= samples; i++) {
-    const p = spinePts[i];
+  for (let i = 1; i <= SPINE_SAMPLES; i++) {
+    const p = SPINE_BUF[i];
     const w = litSign < 0 ? p.wL : p.wR;
     const ex = p.x + p.nx * w * litSign;
     const ey = p.y + p.ny * w * litSign;
-    if (i === 2) ctx.moveTo(ex, ey);
+    if (i === 1) ctx.moveTo(ex, ey);
     else ctx.lineTo(ex, ey);
   }
-  ctx.strokeStyle = "rgba(255, 248, 222, 0.62)";
-  ctx.lineWidth = 0.9;
+  ctx.strokeStyle = `rgba(255, 250, 228, ${0.56 + sheenBoost * 0.28})`;
+  ctx.lineWidth = 0.95;
   ctx.stroke();
 
-  // 7. Gleaming gold apex pearl catchlight
   ctx.beginPath();
-  ctx.arc(tip.x, tip.y, petal.tier === 0 ? 1.65 : 1.35, 0, Math.PI * 2);
-  ctx.fillStyle = "#fff6d8";
+  ctx.arc(tip.x, tip.y, petal.tier === 0 ? 1.6 : 1.3, 0, Math.PI * 2);
+  ctx.fillStyle = "#fff7dc";
   ctx.fill();
 
   return { tipLocalX: tip.x, tipLocalY: tip.y };
 }
 
-function drawTierOcclusionShadow(ctx: CanvasRenderingContext2D, radius: number, strength: number) {
-  const ao = ctx.createRadialGradient(0, 0, radius * 0.22, 0, 0, radius);
-  ao.addColorStop(0, `rgba(5, 3, 1, ${strength})`);
-  ao.addColorStop(0.62, `rgba(7, 4, 2, ${strength * 0.74})`);
-  ao.addColorStop(1, "rgba(7, 4, 2, 0)");
-  ctx.fillStyle = ao;
-  ctx.beginPath();
-  ctx.arc(0, 0, radius, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawWindSwayingStamens(
+/**
+ * Renders 60 fine S-curved golden stamen filaments in two staggered rings (30 outer + 30 inner)
+ * using batched canvas paths (only 6 draw calls total!), swaying with idle breeze & scroll wind.
+ */
+function drawSCurvedStamens(
   ctx: CanvasRenderingContext2D,
   stamens: StamenSpec[],
-  baseRadius: number
+  baseRadius: number,
+  timeSec: number,
+  prefersReducedMotion: boolean
 ) {
-  for (const s of stamens) {
-    ctx.save();
-    ctx.rotate(s.theta);
+  const bloomLift = prefersReducedMotion ? 0 : Math.sin(timeSec * 1.4) * 0.015;
 
-    const r0 = baseRadius * s.innerRatio;
-    const r1 = baseRadius * s.outerRatio;
-    const len = r1 - r0;
-    const midX = baseRadius * s.curveBias + s.bendX * 0.38;
-    const midY = -(r0 + len * 0.54) + s.bendY * 0.35;
-    const tipX = s.bendX;
-    const tipY = -r1 + s.bendY;
-
+  for (let ring = 0; ring <= 1; ring++) {
     ctx.beginPath();
-    ctx.moveTo(0, -r0);
-    ctx.quadraticCurveTo(midX, midY, tipX, tipY);
-    ctx.strokeStyle = "rgba(232, 200, 118, 0.82)";
-    ctx.lineWidth = 0.85;
+    const tipsX: number[] = [];
+    const tipsY: number[] = [];
+
+    for (let i = 0; i < stamens.length; i++) {
+      const s = stamens[i];
+      if (s.ring !== ring) continue;
+
+      const cosT = Math.cos(s.theta);
+      const sinT = Math.sin(s.theta);
+      const idleWave = prefersReducedMotion ? 0 : Math.sin(timeSec * 1.65 + s.theta * 2.0);
+      const idleCos = prefersReducedMotion ? 0 : Math.cos(timeSec * 1.65 + s.theta * 2.0);
+
+      const r0 = baseRadius * s.innerRatio;
+      const r1 = baseRadius * s.outerRatio * (1 + bloomLift);
+      const len = r1 - r0;
+      const sAmp = baseRadius * s.sCurveAmp * s.sCurveSign;
+
+      const bendX = s.bendX + idleWave * (ring === 0 ? 2.4 : 1.6);
+      const bendY = s.bendY + idleCos * 1.0;
+
+      const x0 = r0 * sinT;
+      const y0 = -r0 * cosT;
+
+      const lcp1x = sAmp + bendX * 0.18;
+      const lcp1y = -(r0 + len * 0.34) + bendY * 0.18;
+      const lcp2x = -sAmp * 0.82 + bendX * 0.65;
+      const lcp2y = -(r0 + len * 0.72) + bendY * 0.62;
+      const ltx = sAmp * 0.25 + bendX;
+      const lty = -r1 + bendY;
+
+      const cp1x = lcp1x * cosT - lcp1y * sinT;
+      const cp1y = lcp1x * sinT + lcp1y * cosT;
+      const cp2x = lcp2x * cosT - lcp2y * sinT;
+      const cp2y = lcp2x * sinT + lcp2y * cosT;
+      const tx = ltx * cosT - lty * sinT;
+      const ty = ltx * sinT + lty * cosT;
+
+      ctx.moveTo(x0, y0);
+      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, tx, ty);
+      tipsX.push(tx);
+      tipsY.push(ty);
+    }
+
+    ctx.strokeStyle = ring === 0 ? "rgba(232, 199, 115, 0.8)" : "rgba(246, 222, 152, 0.88)";
+    ctx.lineWidth = ring === 0 ? 0.8 : 0.68;
     ctx.stroke();
 
-    const tilt = Math.atan2(tipX - midX, -(tipY - midY));
-    ctx.translate(tipX, tipY);
-    ctx.rotate(tilt);
-
+    const antherR = ring === 0 ? 1.75 : 1.45;
     ctx.beginPath();
-    ctx.ellipse(-0.7, -1.2, 1.05, 2.05, -0.1, 0, Math.PI * 2);
-    ctx.ellipse(0.7, -1.2, 1.05, 2.05, 0.1, 0, Math.PI * 2);
-    ctx.fillStyle = "#f2d687";
+    for (let i = 0; i < tipsX.length; i++) {
+      const tx = tipsX[i];
+      const ty = tipsY[i];
+      ctx.moveTo(tx + antherR, ty);
+      ctx.arc(tx, ty, antherR, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = ring === 0 ? "#edd07d" : "#f7e09c";
     ctx.fill();
 
+    const glintR = ring === 0 ? 0.7 : 0.58;
     ctx.beginPath();
-    ctx.arc(-0.4, -1.9, 0.7, 0, Math.PI * 2);
-    ctx.fillStyle = "#fff8df";
+    for (let i = 0; i < tipsX.length; i++) {
+      const tx = tipsX[i] - 0.45;
+      const ty = tipsY[i] - 0.45;
+      ctx.moveTo(tx + glintR, ty);
+      ctx.arc(tx, ty, glintR, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = "#fff9e4";
     ctx.fill();
-
-    ctx.restore();
   }
 }
 
+/**
+ * Pre-bakes the sculpted 3D domed Karnika seed receptacle with 19 recessed sockets
+ * (1 center + 6 inner + 12 outer) holding 3D golden seeds onto a HiDPI offscreen canvas.
+ */
 function bake3DKarnika(baseRadius: number, dpr: number): { canvas: HTMLCanvasElement; cssSize: number } {
-  const rPod = baseRadius * 0.155;
+  const rPod = baseRadius * 0.152;
   const cssSize = Math.ceil(rPod * 3.1);
   const pixelSize = Math.max(64, Math.round(cssSize * dpr));
   const half = cssSize / 2;
@@ -334,14 +461,22 @@ function bake3DKarnika(baseRadius: number, dpr: number): { canvas: HTMLCanvasEle
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(half, half);
 
-  drawTierOcclusionShadow(ctx, rPod * 1.38, 0.85);
+  const aoR = rPod * 1.4;
+  const ao = ctx.createRadialGradient(0, 0, aoR * 0.2, 0, 0, aoR);
+  ao.addColorStop(0, "rgba(4, 2, 1, 0.88)");
+  ao.addColorStop(0.6, "rgba(7, 4, 2, 0.65)");
+  ao.addColorStop(1, "rgba(7, 4, 2, 0)");
+  ctx.fillStyle = ao;
+  ctx.beginPath();
+  ctx.arc(0, 0, aoR, 0, Math.PI * 2);
+  ctx.fill();
 
   const domeGrad = ctx.createRadialGradient(-rPod * 0.3, -rPod * 0.3, rPod * 0.06, 0, 0, rPod);
-  domeGrad.addColorStop(0, "#fff2c6");
-  domeGrad.addColorStop(0.28, "#e5c16a");
-  domeGrad.addColorStop(0.65, "#9c7029");
+  domeGrad.addColorStop(0, "#fff4cb");
+  domeGrad.addColorStop(0.28, "#e6c36c");
+  domeGrad.addColorStop(0.64, "#9b6f28");
   domeGrad.addColorStop(0.88, "#4c3211");
-  domeGrad.addColorStop(1, "#221507");
+  domeGrad.addColorStop(1, "#201407");
 
   ctx.beginPath();
   ctx.arc(0, 0, rPod, 0, Math.PI * 2);
@@ -350,34 +485,34 @@ function bake3DKarnika(baseRadius: number, dpr: number): { canvas: HTMLCanvasEle
 
   ctx.beginPath();
   ctx.arc(0, 0, rPod, 0, Math.PI * 2);
-  ctx.strokeStyle = "#f7e09e";
+  ctx.strokeStyle = "#f9e3a4";
   ctx.lineWidth = 1.45;
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.arc(0, 0, rPod * 0.86, 0, Math.PI * 2);
-  ctx.strokeStyle = "rgba(42, 26, 8, 0.65)";
+  ctx.arc(0, 0, rPod * 0.87, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(38, 22, 6, 0.72)";
   ctx.lineWidth = 1.1;
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.arc(0, 0, rPod * 0.82, 0, Math.PI * 2);
-  ctx.strokeStyle = "rgba(255, 241, 198, 0.45)";
+  ctx.arc(0, 0, rPod * 0.83, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(255, 243, 202, 0.52)";
   ctx.lineWidth = 0.65;
   ctx.stroke();
 
-  const drawRecessedSeedCavity = (sx: number, sy: number, cavityR: number) => {
+  const drawRecessedSeedSocket = (sx: number, sy: number, cavityR: number) => {
     const pitGrad = ctx.createRadialGradient(
       sx + cavityR * 0.28,
       sy + cavityR * 0.28,
-      cavityR * 0.1,
+      cavityR * 0.08,
       sx,
       sy,
       cavityR
     );
-    pitGrad.addColorStop(0, "#3d280e");
-    pitGrad.addColorStop(0.65, "#190f05");
-    pitGrad.addColorStop(1, "#0b0702");
+    pitGrad.addColorStop(0, "#3b250c");
+    pitGrad.addColorStop(0.65, "#170e04");
+    pitGrad.addColorStop(1, "#090502");
 
     ctx.beginPath();
     ctx.arc(sx, sy, cavityR, 0, Math.PI * 2);
@@ -385,93 +520,49 @@ function bake3DKarnika(baseRadius: number, dpr: number): { canvas: HTMLCanvasEle
     ctx.fill();
 
     ctx.beginPath();
-    ctx.arc(sx, sy, cavityR, -0.25, Math.PI * 0.72);
-    ctx.strokeStyle = "rgba(255, 238, 188, 0.75)";
+    ctx.arc(sx, sy, cavityR, -0.25, Math.PI * 0.75);
+    ctx.strokeStyle = "rgba(255, 240, 192, 0.8)";
     ctx.lineWidth = 0.75;
     ctx.stroke();
 
-    const seedR = cavityR * 0.56;
+    const seedR = cavityR * 0.6;
     const seedGrad = ctx.createRadialGradient(
-      sx - seedR * 0.35,
-      sy - seedR * 0.35,
-      seedR * 0.1,
+      sx - seedR * 0.34,
+      sy - seedR * 0.34,
+      seedR * 0.08,
       sx,
       sy,
       seedR
     );
-    seedGrad.addColorStop(0, "#fff6d8");
-    seedGrad.addColorStop(0.55, "#d1a447");
-    seedGrad.addColorStop(1, "#553813");
+    seedGrad.addColorStop(0, "#fff9e0");
+    seedGrad.addColorStop(0.45, "#e4bc60");
+    seedGrad.addColorStop(0.82, "#9a6d24");
+    seedGrad.addColorStop(1, "#482e0d");
 
     ctx.beginPath();
-    ctx.arc(sx + cavityR * 0.06, sy + cavityR * 0.06, seedR, 0, Math.PI * 2);
+    ctx.arc(sx + cavityR * 0.05, sy + cavityR * 0.05, seedR, 0, Math.PI * 2);
     ctx.fillStyle = seedGrad;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(sx - seedR * 0.22, sy - seedR * 0.22, Math.max(0.55, seedR * 0.24), 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255, 252, 236, 0.9)";
     ctx.fill();
   };
 
+  // Exactly 19 recessed sockets: 1 center + 6 inner ring + 12 outer ring
   const baseCavityR = Math.max(2.6, rPod * 0.125);
-  drawRecessedSeedCavity(0, 0, baseCavityR * 1.12);
+  drawRecessedSeedSocket(0, 0, baseCavityR * 1.12);
 
   for (let i = 0; i < 6; i++) {
     const a = (i * Math.PI * 2) / 6;
-    drawRecessedSeedCavity(Math.cos(a) * rPod * 0.36, Math.sin(a) * rPod * 0.36, baseCavityR * 0.96);
+    drawRecessedSeedSocket(Math.cos(a) * rPod * 0.36, Math.sin(a) * rPod * 0.36, baseCavityR * 0.96);
   }
 
   for (let i = 0; i < 12; i++) {
     const a = (i * Math.PI * 2) / 12 + Math.PI / 12;
-    drawRecessedSeedCavity(Math.cos(a) * rPod * 0.66, Math.sin(a) * rPod * 0.66, baseCavityR * 0.82);
+    drawRecessedSeedSocket(Math.cos(a) * rPod * 0.67, Math.sin(a) * rPod * 0.67, baseCavityR * 0.82);
   }
-
-  return { canvas: off, cssSize };
-}
-
-/**
- * Pre-bakes the complete resting 4-tier 38-petal sculpted 3D lotus + 36 stamens + 3D Karnika
- * onto a crisp HiDPI offscreen canvas for <0.2ms single-blit drawing whenever the lotus is at rest.
- */
-function bakeRestLotus(
-  restState: LotusWindState,
-  baseRadius: number,
-  dpr: number,
-  bakedKarnika: { canvas: HTMLCanvasElement; cssSize: number }
-): { canvas: HTMLCanvasElement; cssSize: number } {
-  const cssSize = Math.ceil(baseRadius * 2.5);
-  const pixelSize = Math.max(64, Math.round(cssSize * dpr));
-  const half = cssSize / 2;
-
-  const off = document.createElement("canvas");
-  off.width = pixelSize;
-  off.height = pixelSize;
-  const ctx = off.getContext("2d")!;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.translate(half, half);
-
-  drawTierOcclusionShadow(ctx, baseRadius * 1.12, 0.54);
-
-  const tierShadowRadii = [
-    baseRadius * 0.82,
-    baseRadius * 0.63,
-    baseRadius * 0.46,
-    baseRadius * 0.3,
-  ];
-  const tierShadowStrengths = [0.64, 0.7, 0.76, 0.8];
-
-  for (let tier = 0; tier < 4; tier++) {
-    for (let i = 0; i < restState.petals.length; i++) {
-      const petal = restState.petals[i];
-      if (petal.tier !== tier) continue;
-      ctx.save();
-      ctx.rotate(petal.theta);
-      drawSculpted3DPetal(ctx, petal, baseRadius);
-      ctx.restore();
-    }
-    drawTierOcclusionShadow(ctx, tierShadowRadii[tier], tierShadowStrengths[tier]);
-  }
-
-  drawWindSwayingStamens(ctx, restState.stamens, baseRadius);
-
-  const kHalf = bakedKarnika.cssSize / 2;
-  ctx.drawImage(bakedKarnika.canvas, -kHalf, -kHalf, bakedKarnika.cssSize, bakedKarnika.cssSize);
 
   return { canvas: off, cssSize };
 }
@@ -488,41 +579,35 @@ function drawGlitterParticles(
 
   for (const p of particles) {
     const lifeT = clamp(p.age / p.maxLife, 0, 1);
-    const fadeIn = smoothstep(clamp(lifeT / 0.14, 0, 1));
-    const fadeOut = 1 - smoothstep(clamp((lifeT - 0.25) / 0.75, 0, 1));
-    const twinkle = 0.62 + 0.38 * Math.sin(p.twinklePhase + p.age * p.twinkleSpeed);
-    const alpha = fadeIn * fadeOut * twinkle * globalAlpha;
+    const fadeIn = smoothstep(clamp(lifeT / 0.16, 0, 1));
+    const fadeOut = 1 - smoothstep(clamp((lifeT - 0.24) / 0.76, 0, 1));
+    const twinkle = 0.6 + 0.4 * Math.sin(p.twinklePhase + p.age * p.twinkleSpeed);
+    const ambientScale = p.ambient ? 0.72 : 1.0;
+    const alpha = fadeIn * fadeOut * twinkle * globalAlpha * ambientScale;
     if (alpha <= 0.01) continue;
 
     if (p.trail.length > 1) {
+      ctx.beginPath();
+      ctx.moveTo(p.trail[0].x, p.trail[0].y);
       for (let i = 1; i < p.trail.length; i++) {
-        const prev = p.trail[i - 1];
-        const curr = p.trail[i];
-        const segT = i / (p.trail.length - 1);
-        ctx.beginPath();
-        ctx.moveTo(prev.x, prev.y);
-        ctx.lineTo(curr.x, curr.y);
-        ctx.strokeStyle =
-          p.hueShift > 0.5
-            ? `rgba(246, 222, 152, ${alpha * segT * 0.52})`
-            : `rgba(226, 193, 107, ${alpha * segT * 0.46})`;
-        ctx.lineWidth = Math.max(0.45, p.size * 0.4 * segT);
-        ctx.lineCap = "round";
-        ctx.stroke();
+        ctx.lineTo(p.trail[i].x, p.trail[i].y);
       }
+      ctx.strokeStyle =
+        p.hueShift > 0.5
+          ? `rgba(246, 222, 152, ${alpha * (p.ambient ? 0.3 : 0.48)})`
+          : `rgba(226, 193, 107, ${alpha * (p.ambient ? 0.26 : 0.44)})`;
+      ctx.lineWidth = Math.max(0.45, p.size * 0.38);
+      ctx.lineCap = "round";
+      ctx.stroke();
     }
 
     if (p.kind === "star") {
       const r = p.size * (0.85 + 0.35 * twinkle);
       const inner = r * 0.24;
 
-      const halo = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 2.1);
-      halo.addColorStop(0, `rgba(255, 245, 210, ${alpha * 0.76})`);
-      halo.addColorStop(0.45, `rgba(226, 193, 107, ${alpha * 0.3})`);
-      halo.addColorStop(1, "rgba(226, 193, 107, 0)");
-      ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, r * 2.1, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, r * 1.65, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(226, 193, 107, ${alpha * 0.24})`;
       ctx.fill();
 
       ctx.beginPath();
@@ -576,32 +661,42 @@ export default function ScrollChoreographyCanvas({
     let baseRadius = 260;
     let sectionOneTop = height * 0.92;
     let bakedKarnika: { canvas: HTMLCanvasElement; cssSize: number } | null = null;
-    let bakedRestLotus: { canvas: HTMLCanvasElement; cssSize: number } | null = null;
+    let lotusBrushes: CachedLotusBrushes | null = null;
+    let cachedVigGrad: CanvasGradient | null = null;
 
-    const restLotusSpec = createInitialLotusWindState(202604);
-    let lotusState = createInitialLotusWindState(202604);
+    let lotusState = createInitialLotusWindState(202605);
     let glitterParticles: GlitterParticle[] = [];
     let stringGeoms: SitarStringGeometry[] = computeSitarStringGeometries(width, height, 7);
     let stringWaves = createInitialStringWaves(7);
 
-    let currentLotusOpacity = 1;
-    let currentSitarReveal = 0;
+    let smoothScrollY = window.scrollY;
     let lastScrollY = window.scrollY;
+    let currentSitarReveal = 0;
     let smoothedScrollVel = 0;
     let scrollNoteAccumulator = 0;
     let ragaStepIndex = 0;
     let lastScrollPluckTime = 0;
 
+    let ambientEmitAccum = 0.25;
+    let ambientPetalCursor = 0;
+
     let prevMouseY: number | null = null;
     const lastHoverPluckMs = new Array<number>(7).fill(0);
 
     let animationId = 0;
-    let lastFrameTime = performance.now();
+    let idleTimerId: ReturnType<typeof setTimeout> | null = null;
+    const startTimeMs = performance.now();
+    let lastFrameTime = startTimeMs;
+    let smoothedDrawCostMs = 8;
     let isTabVisible = !document.hidden;
     let idleFrames = 0;
 
     const wakeLoop = () => {
       idleFrames = 0;
+      if (idleTimerId !== null) {
+        clearTimeout(idleTimerId);
+        idleTimerId = null;
+      }
       if (isTabVisible && !animationId) {
         lastFrameTime = performance.now();
         animationId = requestAnimationFrame(render);
@@ -632,9 +727,22 @@ export default function ScrollChoreographyCanvas({
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      baseRadius = Math.min(width, height) * (isMobile ? 0.42 : 0.38);
+      baseRadius = Math.min(width, height) * (isMobile ? 0.43 : 0.39);
+      lotusBrushes = buildCachedLotusBrushes(ctx, baseRadius);
       bakedKarnika = bake3DKarnika(baseRadius, dpr);
-      bakedRestLotus = bakeRestLotus(restLotusSpec, baseRadius, dpr, bakedKarnika);
+
+      const vig = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.5,
+        Math.min(width, height) * 0.34,
+        width * 0.5,
+        height * 0.5,
+        Math.max(width, height) * 0.78
+      );
+      vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+      vig.addColorStop(1, "rgba(8, 6, 4, 0.52)");
+      cachedVigGrad = vig;
+
       stringGeoms = computeSitarStringGeometries(width, height, 7);
       measureSectionOne();
       if (shouldWake) wakeLoop();
@@ -683,7 +791,7 @@ export default function ScrollChoreographyCanvas({
         for (const strIdx of crossed) {
           if (now - lastHoverPluckMs[strIdx] >= 145) {
             lastHoverPluckMs[strIdx] = now;
-            const speedIntensity = clamp(Math.abs(currY - prevMouseY) / 28, 0.55, 1.2);
+            const speedIntensity = clamp(Math.abs(currY - prevMouseY) / 26, 0.62, 1.25);
             const pluckRatio = clamp(currX / Math.max(1, width), 0.12, 0.88);
             stringWaves[strIdx] = pluckStringWave(
               stringWaves[strIdx],
@@ -691,8 +799,10 @@ export default function ScrollChoreographyCanvas({
               pluckRatio
             );
 
+            sitarAudio.resumeContextsSync();
             const ragaNote = getRagaNoteForStringIndex(strIdx);
             sitarAudio.pluck(ragaNote, speedIntensity);
+            canvas.dataset.audioEngine = sitarAudio.getLastEngineUsed();
             onNotePluckedRef.current?.(ragaNote, "hover");
             wakeLoop();
           }
@@ -716,18 +826,17 @@ export default function ScrollChoreographyCanvas({
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
-    const drawBackground = (lotusAlpha: number, sitarAlpha: number) => {
+    const drawBackground = (lotusVisible: boolean, lotusCenterY: number, sitarAlpha: number) => {
       ctx.fillStyle = "#14110e";
       ctx.fillRect(0, 0, width, height);
 
-      if (lotusAlpha > 0.01) {
+      if (lotusVisible) {
         const cx = width * 0.5;
-        const cy = height * 0.52;
-        const glowR = Math.min(width, height) * 0.64;
-        const radial = ctx.createRadialGradient(cx, cy, glowR * 0.04, cx, cy, glowR);
-        radial.addColorStop(0, `rgba(226, 193, 107, ${0.14 * lotusAlpha})`);
-        radial.addColorStop(0.42, `rgba(148, 104, 38, ${0.075 * lotusAlpha})`);
-        radial.addColorStop(0.78, `rgba(42, 28, 15, ${0.04 * lotusAlpha})`);
+        const glowR = Math.min(width, height) * 0.66;
+        const radial = ctx.createRadialGradient(cx, lotusCenterY, glowR * 0.04, cx, lotusCenterY, glowR);
+        radial.addColorStop(0, "rgba(226, 193, 107, 0.15)");
+        radial.addColorStop(0.42, "rgba(148, 104, 38, 0.08)");
+        radial.addColorStop(0.78, "rgba(42, 28, 15, 0.04)");
         radial.addColorStop(1, "rgba(20, 17, 14, 0)");
         ctx.fillStyle = radial;
         ctx.fillRect(0, 0, width, height);
@@ -735,96 +844,123 @@ export default function ScrollChoreographyCanvas({
 
       if (sitarAlpha > 0.01) {
         const stageGlow = ctx.createLinearGradient(0, height * 0.2, width, height * 0.8);
-        stageGlow.addColorStop(0, `rgba(226, 193, 107, ${0.055 * sitarAlpha})`);
+        stageGlow.addColorStop(0, `rgba(226, 193, 107, ${0.06 * sitarAlpha})`);
         stageGlow.addColorStop(0.5, `rgba(120, 86, 36, ${0.025 * sitarAlpha})`);
         stageGlow.addColorStop(1, "rgba(20, 17, 14, 0)");
         ctx.fillStyle = stageGlow;
         ctx.fillRect(0, 0, width, height);
       }
 
-      const vig = ctx.createRadialGradient(
-        width * 0.5,
-        height * 0.5,
-        Math.min(width, height) * 0.34,
-        width * 0.5,
-        height * 0.5,
-        Math.max(width, height) * 0.78
-      );
-      vig.addColorStop(0, "rgba(0, 0, 0, 0)");
-      vig.addColorStop(1, "rgba(8, 6, 4, 0.52)");
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, width, height);
+      if (cachedVigGrad) {
+        ctx.fillStyle = cachedVigGrad;
+        ctx.fillRect(0, 0, width, height);
+      }
     };
 
-    const drawLotusAndEmitGlitter = (alpha: number, maxBend: number, allowEmit: boolean) => {
-      if (alpha <= 0.005) return;
-
+    const drawLotusAndEmitGlitter = (
+      lotusVisible: boolean,
+      lotusCenterY: number,
+      timeSec: number,
+      allowEmit: boolean,
+      emitAmbientNow: boolean
+    ) => {
       const cx = width * 0.5;
-      const cy = height * 0.52;
+      const cy = lotusCenterY;
       const isMobileViewport = width < 768;
-      const maxParticles = isMobileViewport ? 72 : 140;
+      const maxParticles = isMobileViewport ? 72 : 145;
 
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.globalAlpha = alpha * (isMobileViewport ? 0.36 : 0.6);
+      if (lotusVisible && lotusBrushes) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.globalAlpha = isMobileViewport ? 0.42 : 0.66;
 
-      // Ultra-fast single-blit when lotus is completely at rest (< 0.2ms)
-      if (maxBend < 0.06 && bakedRestLotus) {
-        const half = bakedRestLotus.cssSize / 2;
-        ctx.drawImage(
-          bakedRestLotus.canvas,
-          -half,
-          -half,
-          bakedRestLotus.cssSize,
-          bakedRestLotus.cssSize
-        );
-      } else {
-        // Dynamic live wind-bend path with deforming 3D petals, deforming veins, & tip glitter emission
-        drawTierOcclusionShadow(ctx, baseRadius * 1.12, 0.54);
+        ctx.fillStyle = lotusBrushes.outerShadow;
+        ctx.beginPath();
+        ctx.arc(0, 0, baseRadius * 1.14, 0, Math.PI * 2);
+        ctx.fill();
 
-        const tierShadowRadii = [
-          baseRadius * 0.82,
-          baseRadius * 0.63,
-          baseRadius * 0.46,
-          baseRadius * 0.3,
-        ];
-        const tierShadowStrengths = [0.64, 0.7, 0.76, 0.8];
+        const outerTips: Array<{ x: number; y: number }> = [];
 
-        for (let tier = 0; tier < 4; tier++) {
+        for (let tier = 0; tier < LOTUS_TIER_COUNTS.length; tier++) {
           for (let i = 0; i < lotusState.petals.length; i++) {
             const petal = lotusState.petals[i];
             if (petal.tier !== tier) continue;
 
+            const idle: IdleMotionSample = prefersReducedMotion
+              ? {
+                  bloomWave: 0,
+                  breezeWave: 0,
+                  bloomLengthScale: 1,
+                  idleBendX: 0,
+                  idleBendY: 0,
+                  sheenWave: 0,
+                }
+              : computePetalIdleMotion(timeSec, petal.tier, petal.theta, petal.compliance);
+
             ctx.save();
             ctx.rotate(petal.theta);
-            const { tipLocalX, tipLocalY } = drawSculpted3DPetal(ctx, petal, baseRadius);
+            const { tipLocalX, tipLocalY } = drawSculpted3DPetal(
+              ctx,
+              petal,
+              baseRadius,
+              idle,
+              lotusBrushes
+            );
             ctx.restore();
+
+            if (tier === 0) {
+              const tipScreen = localPetalToScreen(cx, cy, petal.theta, tipLocalX, tipLocalY);
+              outerTips.push(tipScreen);
+            }
 
             if (
               allowEmit &&
               glitterParticles.length < maxParticles &&
-              petal.tipSpeed > 8 &&
+              petal.tipSpeed > 7 &&
               (tier <= 2 || Math.random() < 0.5)
             ) {
-              const emitProb = clamp((petal.tipSpeed - 8) / 110, 0.08, 0.55);
+              const emitProb = clamp((petal.tipSpeed - 7) / 105, 0.08, 0.56);
               if (Math.random() < emitProb) {
                 const tipScreen = localPetalToScreen(cx, cy, petal.theta, tipLocalX, tipLocalY);
                 const tipVelScreen = localPetalToScreen(0, 0, petal.theta, petal.velX, petal.velY);
-                glitterParticles.push(
-                  createGlitterParticle(
-                    tipScreen.x,
-                    tipScreen.y,
-                    tipVelScreen.x,
-                    Math.max(16, tipVelScreen.y)
-                  )
-                );
+                if (tipScreen.y > -30 && tipScreen.y < height + 20) {
+                  glitterParticles.push(
+                    createGlitterParticle(
+                      tipScreen.x,
+                      tipScreen.y,
+                      tipVelScreen.x,
+                      Math.max(18, tipVelScreen.y),
+                      Math.random,
+                      false
+                    )
+                  );
+                }
               }
             }
           }
-          drawTierOcclusionShadow(ctx, tierShadowRadii[tier], tierShadowStrengths[tier]);
+
+          ctx.fillStyle = lotusBrushes.tierShadows[tier];
+          ctx.beginPath();
+          ctx.arc(0, 0, lotusBrushes.tierShadowRadii[tier], 0, Math.PI * 2);
+          ctx.fill();
         }
 
-        drawWindSwayingStamens(ctx, lotusState.stamens, baseRadius);
+        if (
+          allowEmit &&
+          emitAmbientNow &&
+          outerTips.length > 0 &&
+          glitterParticles.length < Math.min(maxParticles, isMobileViewport ? 14 : 24)
+        ) {
+          const chosen = outerTips[ambientPetalCursor % outerTips.length];
+          ambientPetalCursor = (ambientPetalCursor + 5) % outerTips.length;
+          if (chosen.y > -20 && chosen.y < height + 10) {
+            glitterParticles.push(
+              createGlitterParticle(chosen.x, chosen.y, 0, 14, Math.random, true)
+            );
+          }
+        }
+
+        drawSCurvedStamens(ctx, lotusState.stamens, baseRadius, timeSec, prefersReducedMotion);
 
         if (bakedKarnika) {
           const half = bakedKarnika.cssSize / 2;
@@ -836,11 +972,11 @@ export default function ScrollChoreographyCanvas({
             bakedKarnika.cssSize
           );
         }
+
+        ctx.restore();
       }
 
-      ctx.restore();
-
-      drawGlitterParticles(ctx, glitterParticles, alpha);
+      drawGlitterParticles(ctx, glitterParticles, 1);
     };
 
     const drawSitarStrings = (reveal: number) => {
@@ -973,29 +1109,41 @@ export default function ScrollChoreographyCanvas({
 
       const rawDt = (now - lastFrameTime) / 1000;
       const dt = Math.min(Math.max(rawDt, 0.008), 0.045);
-      lastFrameTime = now;
+      const timeSec = (now - startTimeMs) / 1000;
 
-      const scrollY = window.scrollY;
-      const scrollDelta = scrollY - lastScrollY;
-      lastScrollY = scrollY;
+      const rawScrollY = window.scrollY;
+      const scrollDelta = rawScrollY - lastScrollY;
+      lastScrollY = rawScrollY;
+
+      const scrollFollow = prefersReducedMotion ? 1 : Math.min(1, dt * 13);
+      smoothScrollY += (rawScrollY - smoothScrollY) * scrollFollow;
+      if (Math.abs(rawScrollY - smoothScrollY) < 0.25) {
+        smoothScrollY = rawScrollY;
+      }
 
       const instantVel = scrollDelta / dt;
       smoothedScrollVel += (instantVel - smoothedScrollVel) * Math.min(1, dt * 18);
       if (Math.abs(smoothedScrollVel) < 0.5) smoothedScrollVel = 0;
 
-      const target = computeStageChoreography(scrollY, sectionOneTop, height);
+      const target = computeStageChoreography(smoothScrollY, sectionOneTop, height, baseRadius);
       const lerpFactor = prefersReducedMotion ? 1 : Math.min(1, dt * 10);
-      currentLotusOpacity += (target.lotusOpacity - currentLotusOpacity) * lerpFactor;
       currentSitarReveal += (target.sitarReveal - currentSitarReveal) * lerpFactor;
-
-      if (Math.abs(currentLotusOpacity - target.lotusOpacity) < 0.002) {
-        currentLotusOpacity = target.lotusOpacity;
-      }
       if (Math.abs(currentSitarReveal - target.sitarReveal) < 0.002) {
         currentSitarReveal = target.sitarReveal;
       }
 
-      if (!prefersReducedMotion && currentLotusOpacity > 0.005) {
+      const anyWaveActive = stringWaves.some((w) => w.amplitude > 0.04 || w.glow > 0.01);
+      const isActiveMotion =
+        Math.abs(scrollDelta) > 0.1 ||
+        Math.abs(rawScrollY - smoothScrollY) > 0.25 ||
+        Math.abs(smoothedScrollVel) > 0.5 ||
+        Math.abs(currentSitarReveal - target.sitarReveal) > 0.002 ||
+        anyWaveActive;
+
+      const drawStart = performance.now();
+      lastFrameTime = now;
+
+      if (!prefersReducedMotion && target.lotusVisible) {
         lotusState = stepLotusWindBend(lotusState, smoothedScrollVel, dt);
       }
       if (glitterParticles.length > 0) {
@@ -1007,14 +1155,14 @@ export default function ScrollChoreographyCanvas({
       if (currentSitarReveal > 0.35 && Math.abs(scrollDelta) > 0.5) {
         scrollNoteAccumulator += Math.abs(scrollDelta);
         const stepThresholdPx = width < 768 ? 145 : 175;
-        if (scrollNoteAccumulator >= stepThresholdPx && now - lastScrollPluckTime >= 195) {
+        if (scrollNoteAccumulator >= stepThresholdPx && now - lastScrollPluckTime >= 190) {
           scrollNoteAccumulator = scrollNoteAccumulator % stepThresholdPx;
           lastScrollPluckTime = now;
 
           const note = getRagaYamanNoteForStep(ragaStepIndex);
           ragaStepIndex += scrollDelta >= 0 ? 1 : -1;
 
-          const intensity = clamp(0.75 + Math.abs(smoothedScrollVel) / 2200, 0.72, 1.18);
+          const intensity = clamp(0.8 + Math.abs(smoothedScrollVel) / 2100, 0.78, 1.24);
           const pluckPos = 0.24 + ((note.index * 0.095) % 0.56);
           stringWaves[note.stringIndex] = pluckStringWave(
             stringWaves[note.stringIndex],
@@ -1022,8 +1170,19 @@ export default function ScrollChoreographyCanvas({
             pluckPos
           );
 
+          sitarAudio.resumeContextsSync();
           sitarAudio.pluck(note, intensity);
+          canvas.dataset.audioEngine = sitarAudio.getLastEngineUsed();
           onNotePluckedRef.current?.(note, "scroll");
+        }
+      }
+
+      let emitAmbientNow = false;
+      if (target.lotusVisible && !prefersReducedMotion) {
+        ambientEmitAccum += dt;
+        if (ambientEmitAccum >= 0.32) {
+          ambientEmitAccum = 0;
+          emitAmbientNow = true;
         }
       }
 
@@ -1034,35 +1193,42 @@ export default function ScrollChoreographyCanvas({
         if (b > maxBend) maxBend = b;
       }
 
-      drawBackground(currentLotusOpacity, currentSitarReveal);
+      const lotusCenterY = computeLotusCenterY(height, smoothScrollY);
+
+      drawBackground(target.lotusVisible, lotusCenterY, currentSitarReveal);
       drawLotusAndEmitGlitter(
-        currentLotusOpacity,
-        maxBend,
-        !prefersReducedMotion && currentLotusOpacity > 0.15
+        target.lotusVisible,
+        lotusCenterY,
+        timeSec,
+        !prefersReducedMotion,
+        emitAmbientNow
       );
       drawSitarStrings(currentSitarReveal);
 
+      const drawElapsed = performance.now() - drawStart;
+      smoothedDrawCostMs = smoothedDrawCostMs * 0.8 + drawElapsed * 0.2;
+
       canvas.dataset.stage = target.stage;
-      canvas.dataset.lotusOpacity = currentLotusOpacity.toFixed(2);
+      canvas.dataset.lotusOpacity = target.lotusOpacity.toFixed(2);
+      canvas.dataset.lotusCenterY = lotusCenterY.toFixed(1);
       canvas.dataset.sitarReveal = currentSitarReveal.toFixed(2);
       canvas.dataset.lotusRotation = "0";
+      canvas.dataset.tierCount = String(LOTUS_TIER_COUNTS.length);
       canvas.dataset.petalCount = String(lotusState.petals.length);
       canvas.dataset.stamenCount = String(lotusState.stamens.length);
       canvas.dataset.maxBend = maxBend.toFixed(1);
       canvas.dataset.glitterCount = String(glitterParticles.length);
+      canvas.dataset.idlePhase = (timeSec * 1.4).toFixed(2);
+      canvas.dataset.audioEngine = sitarAudio.getLastEngineUsed();
+      canvas.dataset.drawMs = smoothedDrawCostMs.toFixed(1);
 
-      // Smart idle sleep when completely settled -> 0% idle CPU & instant frame response
-      const anyWaveActive = stringWaves.some((w) => w.amplitude > 0.04 || w.glow > 0.01);
-      const isSettled =
-        Math.abs(scrollDelta) < 0.1 &&
-        Math.abs(smoothedScrollVel) < 0.5 &&
-        Math.abs(currentLotusOpacity - target.lotusOpacity) < 0.002 &&
-        Math.abs(currentSitarReveal - target.sitarReveal) < 0.002 &&
+      const canSleep =
+        (!target.lotusVisible || prefersReducedMotion) &&
+        !isActiveMotion &&
         maxBend < 0.06 &&
-        glitterParticles.length === 0 &&
-        !anyWaveActive;
+        glitterParticles.length === 0;
 
-      if (isSettled) {
+      if (canSleep) {
         idleFrames++;
         if (idleFrames > 6) {
           animationId = 0;
@@ -1072,13 +1238,28 @@ export default function ScrollChoreographyCanvas({
         idleFrames = 0;
       }
 
+      // Full 60fps during active scroll, wind-bend rebound, or vibrating sitar strings;
+      // Adaptive timer-backed idle breathing loop when calm & idle
+      if (!isActiveMotion && maxBend < 0.15 && target.lotusVisible && !prefersReducedMotion) {
+        animationId = 0;
+        const idleDelayMs = Math.min(320, Math.max(40, Math.round(smoothedDrawCostMs * 2.8)));
+        idleTimerId = setTimeout(() => {
+          idleTimerId = null;
+          if (isTabVisible && !animationId) {
+            animationId = requestAnimationFrame(render);
+          }
+        }, idleDelayMs);
+        return;
+      }
+
       animationId = requestAnimationFrame(render);
-    };
+    }
 
     animationId = requestAnimationFrame(render);
 
     return () => {
       if (animationId) cancelAnimationFrame(animationId);
+      if (idleTimerId !== null) clearTimeout(idleTimerId);
       clearTimeout(resizeTimer);
       clearTimeout(settleTimer);
       window.removeEventListener("scroll", handleScrollWake);
@@ -1099,12 +1280,16 @@ export default function ScrollChoreographyCanvas({
       data-testid="scroll-stage-canvas"
       data-stage="lotus"
       data-lotus-opacity="1.00"
+      data-lotus-center-y="441.0"
       data-sitar-reveal="0.00"
       data-lotus-rotation="0"
-      data-petal-count="38"
-      data-stamen-count="36"
+      data-tier-count="5"
+      data-petal-count="50"
+      data-stamen-count="60"
       data-max-bend="0.0"
       data-glitter-count="0"
+      data-idle-phase="0.00"
+      data-audio-engine="none"
       className="fixed inset-0 pointer-events-none z-0 select-none"
       aria-hidden="true"
     />

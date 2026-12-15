@@ -361,28 +361,41 @@ export default function App() {
     [showSwaraFeedback]
   );
 
-  // Automatically initialize & unlock Tone.js sitar audio silently on the first user interaction
+  // Automatically initialize & unlock Tone.js + native Web Audio sitar engine silently on the very first trusted user gesture
   useEffect(() => {
-    let unlocked = false;
+    let detached = false;
+    const gestureEvents: ReadonlyArray<keyof WindowEventMap> = [
+      'click',
+      'pointerdown',
+      'touchstart',
+      'keydown',
+    ];
+
+    const detachListeners = () => {
+      if (detached) return;
+      detached = true;
+      for (const evt of gestureEvents) {
+        window.removeEventListener(evt, handleFirstGesture, { capture: true });
+      }
+    };
+
     const handleFirstGesture = () => {
-      if (unlocked) return;
-      unlocked = true;
-      window.removeEventListener('pointerdown', handleFirstGesture);
-      window.removeEventListener('touchstart', handleFirstGesture);
-      window.removeEventListener('keydown', handleFirstGesture);
+      // Synchronously create & resume native AudioContext + Tone.js rawContext inside the trusted gesture turn
+      sitarAudio.resumeContextsSync();
       void sitarAudio.enable().then((nextStatus) => {
         setSitarAudioStatus(nextStatus);
+        if (sitarAudio.isRunning()) {
+          detachListeners();
+        }
       });
     };
 
-    window.addEventListener('pointerdown', handleFirstGesture, { passive: true });
-    window.addEventListener('touchstart', handleFirstGesture, { passive: true });
-    window.addEventListener('keydown', handleFirstGesture, { passive: true });
+    for (const evt of gestureEvents) {
+      window.addEventListener(evt, handleFirstGesture, { capture: true, passive: true });
+    }
 
     return () => {
-      window.removeEventListener('pointerdown', handleFirstGesture);
-      window.removeEventListener('touchstart', handleFirstGesture);
-      window.removeEventListener('keydown', handleFirstGesture);
+      detachListeners();
       if (swaraTimeoutRef.current) {
         clearTimeout(swaraTimeoutRef.current);
       }
