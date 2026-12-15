@@ -43,7 +43,7 @@ export default function VideoModal({
           onClick={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
-          className="fixed inset-0 z-50 bg-[#0B0705]/95 backdrop-blur-md flex items-center justify-center p-4 md:p-8 cursor-pointer overflow-y-auto"
+          className="fixed inset-0 z-50 bg-[#0B0705]/[0.96] flex items-center justify-center p-4 md:p-8 cursor-pointer overflow-y-auto"
         >
           <motion.div
             initial={{ scale: 0.98, opacity: 0 }}
@@ -51,7 +51,7 @@ export default function VideoModal({
             exit={{ scale: 0.98, opacity: 0 }}
             transition={{ duration: 0.4, ease: LUXURY_EASE }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl bg-[#0E0C0A] luxury-card p-4 sm:p-6 will-change-transform space-y-4 border border-[#E5BE7A]/30 shadow-2xl cursor-default my-auto"
+            className="w-full max-w-4xl bg-[rgba(18,14,10,0.96)] luxury-card p-4 sm:p-6 space-y-4 border border-[#e2c16b]/35 shadow-2xl cursor-default my-auto"
           >
             {/* Prominent Modal Header Bar */}
             <div className="flex items-center justify-between pb-3 border-b border-white/10">

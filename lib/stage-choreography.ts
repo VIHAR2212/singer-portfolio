@@ -113,6 +113,120 @@ export function getRagaNoteForStringIndex(stringIndex: number): RagaNote {
   return RAGA_YAMAN_SCALE[scaleIdx];
 }
 
+/**
+ * Bright, sweet crystalline Japanese Koto / Mandolin scale (Hirajoshi pentatonic)
+ * in higher octave: D4, E4, F4, A4, Bb4, D5, E5, F5, A5.
+ */
+export const KOTO_MANDOLIN_SCALE: readonly RagaNote[] = [
+  {
+    index: 0,
+    stringIndex: 6,
+    swara: "D4",
+    devanagari: "D4",
+    raga: "Koto Hirajoshi",
+    note: "D4",
+    octaveNote: "D5",
+    freqHz: 293.66,
+  },
+  {
+    index: 1,
+    stringIndex: 5,
+    swara: "E4",
+    devanagari: "E4",
+    raga: "Koto Hirajoshi",
+    note: "E4",
+    octaveNote: "E5",
+    freqHz: 329.63,
+  },
+  {
+    index: 2,
+    stringIndex: 4,
+    swara: "F4",
+    devanagari: "F4",
+    raga: "Koto Hirajoshi",
+    note: "F4",
+    octaveNote: "F5",
+    freqHz: 349.23,
+  },
+  {
+    index: 3,
+    stringIndex: 3,
+    swara: "A4",
+    devanagari: "A4",
+    raga: "Koto Hirajoshi",
+    note: "A4",
+    octaveNote: "A5",
+    freqHz: 440.0,
+  },
+  {
+    index: 4,
+    stringIndex: 2,
+    swara: "Bb4",
+    devanagari: "Bb4",
+    raga: "Koto Hirajoshi",
+    note: "Bb4",
+    octaveNote: "Bb5",
+    freqHz: 466.16,
+  },
+  {
+    index: 5,
+    stringIndex: 1,
+    swara: "D5",
+    devanagari: "D5",
+    raga: "Koto Hirajoshi",
+    note: "D5",
+    octaveNote: "D6",
+    freqHz: 587.33,
+  },
+  {
+    index: 6,
+    stringIndex: 0,
+    swara: "E5",
+    devanagari: "E5",
+    raga: "Koto Hirajoshi",
+    note: "E5",
+    octaveNote: "E6",
+    freqHz: 659.25,
+  },
+  {
+    index: 7,
+    stringIndex: 0,
+    swara: "F5",
+    devanagari: "F5",
+    raga: "Koto Hirajoshi",
+    note: "F5",
+    octaveNote: "F6",
+    freqHz: 698.46,
+  },
+  {
+    index: 8,
+    stringIndex: 0,
+    swara: "A5",
+    devanagari: "A5",
+    raga: "Koto Hirajoshi",
+    note: "A5",
+    octaveNote: "A6",
+    freqHz: 880.0,
+  },
+] as const;
+
+export const KOTO_MANDOLIN_CYCLE: readonly number[] = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1,
+];
+
+export function getKotoNoteForStep(step: number): RagaNote {
+  const len = KOTO_MANDOLIN_CYCLE.length;
+  const wrapped = ((Math.trunc(step) % len) + len) % len;
+  return KOTO_MANDOLIN_SCALE[KOTO_MANDOLIN_CYCLE[wrapped]];
+}
+
+export function getKotoNoteForStringIndex(stringIndex: number): RagaNote {
+  const clamped = Math.max(0, Math.min(6, Math.round(stringIndex)));
+  // Map bottom string (6) -> D4 up to top string (0) -> F5/A5 sparkle
+  const stringMap = [8, 6, 5, 4, 3, 2, 0] as const;
+  return KOTO_MANDOLIN_SCALE[stringMap[clamped]];
+}
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -120,6 +234,25 @@ export function clamp(value: number, min: number, max: number): number {
 export function smoothstep(t: number): number {
   const x = clamp(t, 0, 1);
   return x * x * (3 - 2 * x);
+}
+
+// ---------------------------------------------------------------------------
+// 4GB RAM Mobile Performance Budgets (DPR Cap, Adaptive Tier/Glitter Budgets)
+// ---------------------------------------------------------------------------
+
+/**
+ * Caps canvas DPR to cut mobile GPU fill-rate by ~75% without losing crispness:
+ * - Mobile (`< 768px`): max 1.35
+ * - Desktop (`>= 768px`): max 1.75
+ */
+export function computeCanvasDpr(devicePixelRatio: number, viewportWidth: number): number {
+  const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  return Math.min(safeDpr, viewportWidth < 768 ? 1.35 : 1.75);
+}
+
+/** Max glitter particles allowed on screen: 55 on mobile (< 768px), 140 on desktop */
+export function getGlitterParticleBudget(viewportWidth: number): number {
+  return viewportWidth < 768 ? 55 : 140;
 }
 
 export interface StageChoreography {
@@ -158,13 +291,10 @@ export function computeStageChoreography(
   const safeAnchor = Math.max(safeVH * 0.72, sectionOneTop);
   const lotusCenterY = computeLotusCenterY(safeVH, smoothScrollY);
 
-  // Lotus stays at full sculptural opacity as it travels upward past the top edge of the viewport;
-  // it only culls cleanly once its lowest petals exit above y = 0.
   const bottomEdgeY = lotusCenterY + lotusRadius * 1.24;
   const lotusVisible = bottomEdgeY > -40;
   const lotusOpacity = lotusVisible ? 1 : 0;
 
-  // Sitar strings sweep smoothly from the left edge as Section [01] enters
   const sitarStart = Math.max(180, safeAnchor - safeVH * 0.44);
   const sitarEnd = Math.max(sitarStart + 220, safeAnchor + safeVH * 0.12);
   const sitarT = (smoothScrollY - sitarStart) / (sitarEnd - sitarStart);
@@ -181,19 +311,23 @@ export function computeStageChoreography(
 }
 
 // ---------------------------------------------------------------------------
-// 5-Tier Sculpted 3D Golden Padma Lotus (50 Petals + 60 S-Curved Stamens)
+// Adaptive Golden Padma Lotus:
+// - Desktop (>= 768px): 5 tiers / 50 petals (14 + 12 + 10 + 8 + 6) + 60 S-curved stamens
+// - Mobile (< 768px):   4 tiers / 34 petals (12 + 10 + 7 + 5) + 36 S-curved stamens (60fps on 4GB RAM)
 // ZERO rotation — stationary angular mounting + living idle bloom/breeze + downward scroll wind-bend
 // ---------------------------------------------------------------------------
 
-/** 5 lush overlapping botanical tiers: 14 + 12 + 10 + 8 + 6 = 50 petals total */
 export const LOTUS_TIER_COUNTS = [14, 12, 10, 8, 6] as const;
 export const LOTUS_TOTAL_PETALS = 50;
-/** 60 fine S-curved golden stamen filaments in two staggered rings (30 outer + 30 inner) */
 export const LOTUS_STAMEN_COUNT = 60;
+
+export const LOTUS_MOBILE_TIER_COUNTS = [12, 10, 7, 5] as const;
+export const LOTUS_MOBILE_TOTAL_PETALS = 34;
+export const LOTUS_MOBILE_STAMEN_COUNT = 36;
 
 export interface PetalSpec {
   id: number;
-  tier: 0 | 1 | 2 | 3 | 4; // 0 = outermost guard, 4 = innermost crown
+  tier: 0 | 1 | 2 | 3 | 4; // 0 = outermost guard, highest = innermost crown
   /** Stationary mounting angle (rad): 0 = straight up (-Y), +PI/2 = right (+X), -PI/2 = left (-X) */
   theta: number;
   innerRatio: number;
@@ -201,24 +335,22 @@ export interface PetalSpec {
   halfWidthRatio: number;
   leftFullness: number;
   rightFullness: number;
-  tipRecurve: number; // subtle botanical acuminate tip recurve asymmetry
+  tipRecurve: number;
   shadeBias: number;
   compliance: number;
   stiffness: number;
   damping: number;
   maxBendPx: number;
-  /** Per-petal damped harmonic spring displacement in petal local frame (from scroll wind) */
   bendX: number;
   velX: number;
   bendY: number;
   velY: number;
-  /** Instantaneous combined tip speed (px/s) for glitter particle emission */
   tipSpeed: number;
 }
 
 export interface StamenSpec {
   id: number;
-  ring: 0 | 1; // 0 = outer ring (30), 1 = inner staggered ring (30)
+  ring: 0 | 1;
   theta: number;
   innerRatio: number;
   outerRatio: number;
@@ -236,46 +368,38 @@ export interface StamenSpec {
 export interface LotusWindState {
   /** Strictly 0 — lotus never rotates clockwise or counter-clockwise */
   rotation: 0;
+  tierCount: 4 | 5;
+  isMobile: boolean;
   petals: PetalSpec[];
   stamens: StamenSpec[];
 }
 
 export interface IdleMotionSample {
-  /** Radial breathing bloom wave: sin(timeSec * 1.4 - tierIdx * 0.55) */
   bloomWave: number;
-  /** Continuous gentle breeze ripple: sin(timeSec * 1.65 + petalAngle * 2.0) */
   breezeWave: number;
-  /** Radial length opening/closing multiplier around 1.0 */
   bloomLengthScale: number;
-  /** Lateral breeze flex in petal local X (px) */
   idleBendX: number;
-  /** Axial breathing/breeze flex in petal local Y (px) */
   idleBendY: number;
-  /** Traveling metallic gold sheen wave (-1..+1) across petals */
   sheenWave: number;
 }
 
-/**
- * Evaluates continuous living idle motion for a single petal at `timeSec` even when not scrolling:
- * - Radial breathing bloom wave rippling outward across the 5 petal tiers: `sin(timeSec * 1.4 - tierIdx * 0.55)`
- * - Continuous gentle breeze ripple: `sin(timeSec * 1.65 + petalAngle * 2.0)`
- * - Traveling metallic gold sheen gliding smoothly across petals
- */
 export function computePetalIdleMotion(
   timeSec: number,
   tierIdx: number,
   petalAngle: number,
-  compliance: number
+  compliance: number,
+  maxTierIdx = 4
 ): IdleMotionSample {
-  // Wave ripples outward from inner crown (tier 4 -> waveIdx 0) to outer guard (tier 0 -> waveIdx 4)
-  const outwardTierIdx = 4 - tierIdx;
+  const outwardTierIdx = Math.max(0, maxTierIdx - tierIdx);
   const bloomWave = Math.sin(timeSec * 1.4 - outwardTierIdx * 0.55);
   const breezeWave = Math.sin(timeSec * 1.65 + petalAngle * 2.0);
   const sheenWave = Math.sin(timeSec * 0.9 - petalAngle * 1.5 - outwardTierIdx * 0.45);
 
   const bloomLengthScale = 1 + bloomWave * (0.022 + compliance * 0.024);
   const idleBendX = breezeWave * (2.2 + compliance * 5.4);
-  const idleBendY = -bloomWave * (1.2 + compliance * 3.4) + Math.cos(timeSec * 1.65 + petalAngle * 2.0) * (0.9 + compliance * 1.8);
+  const idleBendY =
+    -bloomWave * (1.2 + compliance * 3.4) +
+    Math.cos(timeSec * 1.65 + petalAngle * 2.0) * (0.9 + compliance * 1.8);
 
   return {
     bloomWave,
@@ -297,10 +421,6 @@ export function createSeededRandom(seed: number): () => number {
   };
 }
 
-/**
- * Projects a downward screen-space wind/drag force `(0, +windForceY)` into a petal's local frame.
- * Local `+X = (cos θ, sin θ)`, local `+Y = (-sin θ, cos θ)`, petal grows along local `-Y`.
- */
 export function projectDownwardWindToLocal(
   theta: number,
   windForceY: number
@@ -326,10 +446,10 @@ export function localPetalToScreen(
   };
 }
 
-export function createInitialLotusWindState(seed = 202605): LotusWindState {
+export function createInitialLotusWindState(seed = 202605, isMobile = false): LotusWindState {
   const rand = createSeededRandom(seed);
 
-  const tierConfigs: ReadonlyArray<{
+  const desktopTierConfigs: ReadonlyArray<{
     tier: 0 | 1 | 2 | 3 | 4;
     count: number;
     angleOffset: number;
@@ -342,7 +462,6 @@ export function createInitialLotusWindState(seed = 202605): LotusWindState {
     maxBendPx: number;
   }> = [
     {
-      // Tier 0: 14 outer guard petals — fullest aerodynamic droop
       tier: 0,
       count: LOTUS_TIER_COUNTS[0],
       angleOffset: Math.PI / 14,
@@ -355,12 +474,11 @@ export function createInitialLotusWindState(seed = 202605): LotusWindState {
       maxBendPx: 46,
     },
     {
-      // Tier 1: 12 outer-mid lush cupped petals
       tier: 1,
       count: LOTUS_TIER_COUNTS[1],
       angleOffset: 0,
       innerRatio: 0.32,
-      outerRatio: 0.90,
+      outerRatio: 0.9,
       halfWidthRatio: 0.224,
       compliance: 0.78,
       stiffness: 46,
@@ -368,7 +486,6 @@ export function createInitialLotusWindState(seed = 202605): LotusWindState {
       maxBendPx: 36,
     },
     {
-      // Tier 2: 10 center-mid overlapping spoon petals
       tier: 2,
       count: LOTUS_TIER_COUNTS[2],
       angleOffset: Math.PI / 10,
@@ -381,11 +498,10 @@ export function createInitialLotusWindState(seed = 202605): LotusWindState {
       maxBendPx: 27,
     },
     {
-      // Tier 3: 8 inner-mid sculpted petals
       tier: 3,
       count: LOTUS_TIER_COUNTS[3],
       angleOffset: Math.PI / 8,
-      innerRatio: 0.20,
+      innerRatio: 0.2,
       outerRatio: 0.58,
       halfWidthRatio: 0.192,
       compliance: 0.38,
@@ -394,7 +510,6 @@ export function createInitialLotusWindState(seed = 202605): LotusWindState {
       maxBendPx: 19,
     },
     {
-      // Tier 4: 6 inner crown petals embracing the 60 golden stamens & Karnika
       tier: 4,
       count: LOTUS_TIER_COUNTS[4],
       angleOffset: Math.PI / 6,
@@ -408,6 +523,70 @@ export function createInitialLotusWindState(seed = 202605): LotusWindState {
     },
   ];
 
+  // Mobile 4-tier / 34-petal configuration (12 + 10 + 7 + 5) for locked 60fps on 4GB RAM smartphones
+  const mobileTierConfigs: ReadonlyArray<{
+    tier: 0 | 1 | 2 | 3 | 4;
+    count: number;
+    angleOffset: number;
+    innerRatio: number;
+    outerRatio: number;
+    halfWidthRatio: number;
+    compliance: number;
+    stiffness: number;
+    damping: number;
+    maxBendPx: number;
+  }> = [
+    {
+      tier: 0,
+      count: LOTUS_MOBILE_TIER_COUNTS[0],
+      angleOffset: Math.PI / 12,
+      innerRatio: 0.37,
+      outerRatio: 1.05,
+      halfWidthRatio: 0.25,
+      compliance: 1.0,
+      stiffness: 38,
+      damping: 5.4,
+      maxBendPx: 40,
+    },
+    {
+      tier: 1,
+      count: LOTUS_MOBILE_TIER_COUNTS[1],
+      angleOffset: 0,
+      innerRatio: 0.29,
+      outerRatio: 0.85,
+      halfWidthRatio: 0.238,
+      compliance: 0.72,
+      stiffness: 50,
+      damping: 6.2,
+      maxBendPx: 30,
+    },
+    {
+      tier: 2,
+      count: LOTUS_MOBILE_TIER_COUNTS[2],
+      angleOffset: Math.PI / 7,
+      innerRatio: 0.22,
+      outerRatio: 0.65,
+      halfWidthRatio: 0.215,
+      compliance: 0.48,
+      stiffness: 66,
+      damping: 7.1,
+      maxBendPx: 21,
+    },
+    {
+      tier: 3,
+      count: LOTUS_MOBILE_TIER_COUNTS[3],
+      angleOffset: Math.PI / 5,
+      innerRatio: 0.16,
+      outerRatio: 0.46,
+      halfWidthRatio: 0.184,
+      compliance: 0.26,
+      stiffness: 86,
+      damping: 8.4,
+      maxBendPx: 13,
+    },
+  ];
+
+  const tierConfigs = isMobile ? mobileTierConfigs : desktopTierConfigs;
   const petals: PetalSpec[] = [];
   let petalId = 0;
 
@@ -443,9 +622,9 @@ export function createInitialLotusWindState(seed = 202605): LotusWindState {
     }
   }
 
-  // 60 fine S-curved golden stamen filaments in two staggered rings (30 outer + 30 inner)
+  const totalStamens = isMobile ? LOTUS_MOBILE_STAMEN_COUNT : LOTUS_STAMEN_COUNT;
   const stamens: StamenSpec[] = [];
-  const perRing = LOTUS_STAMEN_COUNT / 2; // 30 per ring
+  const perRing = totalStamens / 2;
   const ringStep = (Math.PI * 2) / perRing;
   let stamenId = 0;
 
@@ -473,6 +652,8 @@ export function createInitialLotusWindState(seed = 202605): LotusWindState {
 
   return {
     rotation: 0,
+    tierCount: isMobile ? 4 : 5,
+    isMobile,
     petals,
     stamens,
   };
@@ -567,6 +748,7 @@ export function stepLotusWindBend(
   });
 
   return {
+    ...state,
     rotation: 0,
     petals: nextPetals,
     stamens: nextStamens,
@@ -808,4 +990,193 @@ export function detectCrossedStrings(
     crossed.reverse();
   }
   return crossed;
+}
+
+// ---------------------------------------------------------------------------
+// Sacred Jharokha Swara-Chakra Player Helpers & Devotional Poetic Lyrics
+// ---------------------------------------------------------------------------
+
+export const DEVOTIONAL_LYRIC_LINES: readonly string[] = [
+  "मेरी झोपड़ी के भाग आज खुल जाएंगे, राम आएंगे...",
+  "राम आएंगे तो अंगना सजाऊंगी, दीप जलाके दिवाली मैं मनाऊंगी...",
+  "मेरे जन्मों के सारे पाप मिट जाएंगे, राम आएंगे...",
+  "राम झूलेंगे तो पालना झुलाऊंगी, मीठे-मीठे मैं भजन सुनाऊंगी...",
+  "मेरी ज़िंदगी के सारे दुख मिट जाएंगे, राम आएंगे...",
+] as const;
+
+/**
+ * Computes clockwise percentage (0..100) starting from 12 o'clock (-PI/2) for a circular seek gesture.
+ */
+export function computeCircularSeekProgress(
+  centerX: number,
+  centerY: number,
+  pointerX: number,
+  pointerY: number
+): number {
+  const angleRad = Math.atan2(pointerY - centerY, pointerX - centerX);
+  // Shift so 12 o'clock (-PI/2) is 0 radians and progresses clockwise to 2*PI
+  const clockwiseRad = (angleRad + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2);
+  return clamp((clockwiseRad / (Math.PI * 2)) * 100, 0, 100);
+}
+
+/**
+ * Computes SVG stroke-dashoffset for a circular progress arc.
+ */
+export function computeArcDashOffset(circumference: number, progressPercent: number): number {
+  const clamped = clamp(progressPercent, 0, 100);
+  return circumference * (1 - clamped / 100);
+}
+
+/**
+ * Steps track progress percentage by `deltaSeconds` (e.g. -10 or +10) within `[0, 100]`.
+ */
+export function stepTrackProgressBySeconds(
+  currentProgressPercent: number,
+  deltaSeconds: number,
+  durationSeconds = 228
+): number {
+  const safeDuration = Math.max(1, durationSeconds);
+  const currentSec = (clamp(currentProgressPercent, 0, 100) / 100) * safeDuration;
+  const nextSec = clamp(currentSec + deltaSeconds, 0, safeDuration);
+  return (nextSec / safeDuration) * 100;
+}
+
+export function formatTimeMMSS(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export function getActiveLyricIndex(
+  progressPercent: number,
+  lineCount = DEVOTIONAL_LYRIC_LINES.length
+): number {
+  if (lineCount <= 1) return 0;
+  const clamped = clamp(progressPercent, 0, 99.999);
+  return Math.floor((clamped / 100) * lineCount) % lineCount;
+}
+
+// ---------------------------------------------------------------------------
+// The Magic of Live — Mehfil Moments Performance Catalog
+// ---------------------------------------------------------------------------
+
+export interface MehfilMoment {
+  id: string;
+  indexLabel: string;
+  title: string;
+  liveStatus: string;
+  venueSubtitle: string;
+  description: string;
+  image: string;
+  objectPosition: string;
+  videoId: string;
+  duration: string;
+}
+
+export const MEHFIL_MOMENTS: readonly MehfilMoment[] = [
+  {
+    id: "navratri-garba",
+    indexLabel: "01",
+    title: "Navratri Garba Night",
+    liveStatus: "Navratri Garba Night • Live",
+    venueSubtitle: "Festival Grounds · Traditional Dhol & Raas Ensemble",
+    description:
+      "Electric Navratri rhythm, resonant folk vocals, and thousands united in circling Garba celebration.",
+    image: "/sonal-dhol-navratri.webp",
+    objectPosition: "50% 48%",
+    videoId: "RXVnBqGBi9A",
+    duration: "04:18",
+  },
+  {
+    id: "morning-santvani",
+    indexLabel: "02",
+    title: "Morning Santvani Sabha",
+    liveStatus: "Morning Santvani Sabha • Live",
+    venueSubtitle: "Temple Courtyard · Devotional Bhajan & Bhakti Rasa",
+    description:
+      "Serene dawn bhajans, sacred Gujarati Santvani, and soulful Krishna stutis sung from the heart.",
+    image: "/sonal-traditional-red.webp",
+    objectPosition: "50% 68%",
+    videoId: "1CTF9uM65b8",
+    duration: "03:48",
+  },
+  {
+    id: "raga-yaman-mehfil",
+    indexLabel: "03",
+    title: "Raga Yaman Mehfil",
+    liveStatus: "Raga Yaman Mehfil • Live",
+    venueSubtitle: "Classical Baithak · Harmonium, Tabla & Acoustic Concert",
+    description:
+      "Intimate evening classical concert weaving Raga Yaman bandish, semi-classical thumri, and timeless grace.",
+    image: "/sonal-concert-stage.webp",
+    objectPosition: "46% 62%",
+    videoId: "RXVnBqGBi9A",
+    duration: "05:12",
+  },
+] as const;
+
+// ---------------------------------------------------------------------------
+// Samsung One UI 9.5 Media Player / Now Bar Symmetrical 20-Bar Equalizer
+// ---------------------------------------------------------------------------
+
+export const ONE_UI_EQ_BAR_COUNT = 20;
+
+export interface OneUiEqBarProfile {
+  index: number;
+  /** Symmetrical normalized distance from center (0 = center, 1 = outer edge) */
+  normDist: number;
+  /** Serene symmetric resting scaleY (0.24 outer -> 0.82 center) */
+  idleScale: number;
+  /** Minimum travelling-wave trough scaleY while active */
+  minActiveScale: number;
+  /** Peak travelling-wave crest scaleY while active */
+  maxActiveScale: number;
+  /** Softer opacity on outer bars tapering up to luminous 1.0 center bars */
+  opacity: number;
+  /** Travelling-wave phase delay in seconds across the 20 bars */
+  delaySec: number;
+  /** Subtle organic period variation in seconds */
+  durationSec: number;
+  /** Whether this bar sits in the luminous champagne-gold inner glow core */
+  isCoreGlow: boolean;
+}
+
+const round2Eq = (v: number) => Math.round(v * 100) / 100;
+
+/**
+ * Generates 20 deterministic, symmetric Samsung One UI 9.5 capsule equalizer bars:
+ * outer bars are shorter and softer-opacity; inner bars taper up smoothly to tall,
+ * luminous champagne-gold (#e2c16b / #f3dfaa) bars with warm center glow.
+ */
+export function getOneUiEqualizerBars(count = ONE_UI_EQ_BAR_COUNT): OneUiEqBarProfile[] {
+  const safeCount = Math.max(2, Math.round(count));
+  const halfSpan = (safeCount - 1) / 2;
+
+  return Array.from({ length: safeCount }, (_, index) => {
+    const normDist = Math.abs(index - halfSpan) / halfSpan; // 0 at center, 1 at outer edges
+    // Smooth cosine-bell + Gaussian One UI envelope
+    const bell = Math.cos(normDist * Math.PI * 0.5);
+    const smoothTaper = Math.pow(Math.max(0, bell), 1.35);
+
+    const idleScale = round2Eq(0.24 + smoothTaper * 0.54);
+    const minActiveScale = round2Eq(0.18 + smoothTaper * 0.16);
+    const maxActiveScale = round2Eq(0.42 + smoothTaper * 0.58);
+    const opacity = round2Eq(0.38 + smoothTaper * 0.62);
+    // Smooth travelling wave left-to-right with slight secondary harmonic shimmer
+    const delaySec = round2Eq(index * 0.065 + (index % 2 === 0 ? 0 : 0.03));
+    const durationSec = round2Eq(1.18 + (index % 3) * 0.09);
+
+    return {
+      index,
+      normDist: round2Eq(normDist),
+      idleScale,
+      minActiveScale,
+      maxActiveScale,
+      opacity,
+      delaySec,
+      durationSec,
+      isCoreGlow: normDist <= 0.42,
+    };
+  });
 }

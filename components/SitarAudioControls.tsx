@@ -33,7 +33,7 @@ export function SwaraFeedbackBadge({
       }`}
     >
       {activeNote && (
-        <div className="flex items-center gap-2.5 px-4 py-2 rounded-full bg-[#14110e]/92 backdrop-blur-md border border-[#e2c16b]/40 shadow-[0_8px_28px_rgba(0,0,0,0.65)]">
+        <div className="flex items-center gap-2.5 px-4 py-2 rounded-full bg-[rgba(18,14,10,0.94)] border border-[#e2c16b]/40 shadow-[0_8px_28px_rgba(0,0,0,0.65)]">
           <span className="relative flex h-2 w-2 shrink-0">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#e2c16b] opacity-65" />
             <span className="relative inline-flex rounded-full h-2 w-2 bg-[#e2c16b]" />

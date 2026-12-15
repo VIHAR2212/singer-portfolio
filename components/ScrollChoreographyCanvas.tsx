@@ -8,9 +8,10 @@ import {
   type StamenSpec,
   type GlitterParticle,
   type IdleMotionSample,
-  LOTUS_TIER_COUNTS,
   clamp,
   smoothstep,
+  computeCanvasDpr,
+  getGlitterParticleBudget,
   computeLotusCenterY,
   computeStageChoreography,
   computePetalIdleMotion,
@@ -24,8 +25,8 @@ import {
   pluckStringWave,
   stepStringWaves,
   detectCrossedStrings,
-  getRagaYamanNoteForStep,
-  getRagaNoteForStringIndex,
+  getKotoNoteForStep,
+  getKotoNoteForStringIndex,
 } from "@/lib/stage-choreography";
 import { sitarAudio } from "@/lib/sitar-audio";
 
@@ -93,9 +94,13 @@ const SPINE_BUF = Array.from({ length: SPINE_SAMPLES + 1 }, () => ({
   wR: 0,
 }));
 
-const TIER_BASE_INNER = [0.39, 0.32, 0.25, 0.2, 0.16] as const;
-const TIER_BASE_OUTER = [1.06, 0.9, 0.74, 0.58, 0.43] as const;
-const TIER_BASE_HALF_W = [0.228, 0.224, 0.212, 0.192, 0.166] as const;
+const DESKTOP_TIER_INNER = [0.39, 0.32, 0.25, 0.2, 0.16] as const;
+const DESKTOP_TIER_OUTER = [1.06, 0.9, 0.74, 0.58, 0.43] as const;
+const DESKTOP_TIER_HALF_W = [0.228, 0.224, 0.212, 0.192, 0.166] as const;
+
+const MOBILE_TIER_INNER = [0.37, 0.29, 0.22, 0.16] as const;
+const MOBILE_TIER_OUTER = [1.05, 0.85, 0.65, 0.46] as const;
+const MOBILE_TIER_HALF_W = [0.25, 0.238, 0.215, 0.184] as const;
 
 const TIER_GRADIENT_STOPS: ReadonlyArray<readonly [string, string, string, string, string, string]> = [
   ["#050301", "#140c05", "#311f0e", "#6a491d", "#b08435", "#e3c169"],
@@ -115,25 +120,30 @@ interface CachedLotusBrushes {
 }
 
 /**
- * Pre-allocates all 5-tier metallic bronze-to-gold gradients, 3D cupped cross-lighting gradients,
- * and inter-tier ambient-occlusion radial gradients ONCE per resize — eliminating 110+ gradient
- * allocations per frame for buttery-smooth GPU and CPU rendering.
+ * Pre-allocates all metallic bronze-to-gold gradients, 3D cupped cross-lighting gradients,
+ * and inter-tier ambient-occlusion radial gradients ONCE per resize — eliminating per-frame
+ * gradient allocations for buttery-smooth 60fps rendering on 4GB RAM smartphones and desktops.
  */
 function buildCachedLotusBrushes(
   ctx: CanvasRenderingContext2D,
-  baseRadius: number
+  baseRadius: number,
+  isMobile: boolean
 ): CachedLotusBrushes {
   const longitudinal: CanvasGradient[] = [];
   const cupLeftLit: CanvasGradient[] = [];
   const cupRightLit: CanvasGradient[] = [];
+  const tierCount = isMobile ? 4 : 5;
+  const innerArr = isMobile ? MOBILE_TIER_INNER : DESKTOP_TIER_INNER;
+  const outerArr = isMobile ? MOBILE_TIER_OUTER : DESKTOP_TIER_OUTER;
+  const halfWArr = isMobile ? MOBILE_TIER_HALF_W : DESKTOP_TIER_HALF_W;
 
-  for (let tier = 0; tier < 5; tier++) {
-    const innerR = baseRadius * TIER_BASE_INNER[tier];
-    const outerR = baseRadius * TIER_BASE_OUTER[tier];
-    const halfW = baseRadius * TIER_BASE_HALF_W[tier] * 1.06;
-    const stops = TIER_GRADIENT_STOPS[tier];
+  for (let tier = 0; tier < tierCount; tier++) {
+    const innerR = baseRadius * innerArr[tier];
+    const outerR = baseRadius * outerArr[tier];
+    const halfW = baseRadius * halfWArr[tier] * 1.06;
+    const stopIdx = isMobile ? Math.min(4, Math.round((tier / 3) * 4)) : tier;
+    const stops = TIER_GRADIENT_STOPS[stopIdx];
 
-    // Deep basal root shadow pocket integrated smoothly into longitudinal metallic gold gradient
     const baseGrad = ctx.createLinearGradient(0, -innerR, 0, -outerR);
     baseGrad.addColorStop(0, stops[0]);
     baseGrad.addColorStop(0.14, stops[1]);
@@ -175,14 +185,18 @@ function buildCachedLotusBrushes(
   };
 
   const outerShadow = makeAO(baseRadius * 1.14, 0.56);
-  const tierShadowRadii = [
-    baseRadius * 0.94,
-    baseRadius * 0.78,
-    baseRadius * 0.62,
-    baseRadius * 0.46,
-    baseRadius * 0.3,
-  ];
-  const tierShadowStrengths = [0.62, 0.68, 0.74, 0.78, 0.84];
+  const tierShadowRadii = isMobile
+    ? [baseRadius * 0.9, baseRadius * 0.7, baseRadius * 0.5, baseRadius * 0.32]
+    : [
+        baseRadius * 0.94,
+        baseRadius * 0.78,
+        baseRadius * 0.62,
+        baseRadius * 0.46,
+        baseRadius * 0.3,
+      ];
+  const tierShadowStrengths = isMobile
+    ? [0.62, 0.7, 0.76, 0.82]
+    : [0.62, 0.68, 0.74, 0.78, 0.84];
   const tierShadows = tierShadowRadii.map((r, idx) => makeAO(r, tierShadowStrengths[idx]));
 
   return {
@@ -210,7 +224,8 @@ function drawSculpted3DPetal(
   petal: PetalSpec,
   baseRadius: number,
   idle: IdleMotionSample,
-  brushes: CachedLotusBrushes
+  brushes: CachedLotusBrushes,
+  isMobile: boolean
 ): { tipLocalX: number; tipLocalY: number } {
   const innerR = baseRadius * petal.innerRatio;
   const baseOuterR = baseRadius * petal.outerRatio;
@@ -263,21 +278,24 @@ function drawSculpted3DPetal(
   const localLightAngle = -2.35 - petal.theta;
   const lightSide = Math.cos(localLightAngle);
   const sheenBoost = (idle.sheenWave + 1) * 0.5;
+  const brushIdx = Math.min(petal.tier, brushes.longitudinal.length - 1);
 
-  // 1. Sculpted underside ambient-occlusion cast shadow
-  const shOffX = Math.sin(petal.theta) * 3.8 + totalBendX * 0.11;
-  const shOffY = Math.cos(petal.theta) * 3.8 + 2.6;
-  tracePetalOutline(shOffX, shOffY, 1.045);
-  ctx.fillStyle = "rgba(4, 2, 1, 0.64)";
-  ctx.fill();
+  // 1. Sculpted underside ambient-occlusion cast shadow (skipped on mobile to save GPU fill-rate)
+  if (!isMobile) {
+    const shOffX = Math.sin(petal.theta) * 3.8 + totalBendX * 0.11;
+    const shOffY = Math.cos(petal.theta) * 3.8 + 2.6;
+    tracePetalOutline(shOffX, shOffY, 1.045);
+    ctx.fillStyle = "rgba(4, 2, 1, 0.64)";
+    ctx.fill();
+  }
 
   // 2. Longitudinal metallic gold + basal root shadow pocket (cached per-tier brush)
   tracePetalOutline(0, 0, 1);
-  ctx.fillStyle = brushes.longitudinal[petal.tier];
+  ctx.fillStyle = brushes.longitudinal[brushIdx];
   ctx.fill();
 
   // 3. 3D Cupped Cross-Lighting (cached per-tier left/right studio light brush, same active path)
-  ctx.fillStyle = lightSide < 0 ? brushes.cupLeftLit[petal.tier] : brushes.cupRightLit[petal.tier];
+  ctx.fillStyle = lightSide < 0 ? brushes.cupLeftLit[brushIdx] : brushes.cupRightLit[brushIdx];
   ctx.fill();
 
   // 4. Traveling metallic gold sheen wash (subtle warm specular shimmer gliding across tiers)
@@ -286,7 +304,7 @@ function drawSculpted3DPetal(
     ctx.fill();
   }
 
-  // 5. Outer Crisp Antique-Gold Bevel Rim (first bevel)
+  // 5. Outer Crisp Antique-Gold Bevel Rim
   ctx.strokeStyle =
     petal.tier >= 3
       ? `rgba(250, 228, 162, ${0.84 + sheenBoost * 0.12})`
@@ -295,11 +313,13 @@ function drawSculpted3DPetal(
   ctx.lineJoin = "round";
   ctx.stroke();
 
-  // 6. Inner Double-Bevel Specular Groove Rim (inset 90% contour for chased-gold craftsmanship)
-  tracePetalOutline(0, 0, 0.9, 1);
-  ctx.strokeStyle = `rgba(255, 242, 196, ${0.2 + sheenBoost * 0.16})`;
-  ctx.lineWidth = 0.65;
-  ctx.stroke();
+  // 6. Inner Double-Bevel Specular Groove Rim (desktop only for 60fps mobile path budget)
+  if (!isMobile) {
+    tracePetalOutline(0, 0, 0.9, 1);
+    ctx.strokeStyle = `rgba(255, 242, 196, ${0.2 + sheenBoost * 0.16})`;
+    ctx.lineWidth = 0.65;
+    ctx.stroke();
+  }
 
   // 7. Batched fine curved longitudinal botanical veins deforming dynamically with bent geometry
   const sideFracs = petal.tier <= 1 ? [-0.62, -0.35, 0.35, 0.62] : [-0.45, 0.45];
@@ -664,7 +684,7 @@ export default function ScrollChoreographyCanvas({
     let lotusBrushes: CachedLotusBrushes | null = null;
     let cachedVigGrad: CanvasGradient | null = null;
 
-    let lotusState = createInitialLotusWindState(202605);
+    let lotusState = createInitialLotusWindState(202605, width < 768);
     let glitterParticles: GlitterParticle[] = [];
     let stringGeoms: SitarStringGeometry[] = computeSitarStringGeometries(width, height, 7);
     let stringWaves = createInitialStringWaves(7);
@@ -717,9 +737,12 @@ export default function ScrollChoreographyCanvas({
       width = window.innerWidth;
       height = window.innerHeight;
       const isMobile = width < 768;
-      dpr = isMobile
-        ? Math.min(window.devicePixelRatio || 1, 1.5)
-        : Math.min(window.devicePixelRatio || 1, 2);
+      dpr = computeCanvasDpr(window.devicePixelRatio || 1, width);
+
+      if (lotusState.isMobile !== isMobile) {
+        lotusState = createInitialLotusWindState(202605, isMobile);
+        glitterParticles = [];
+      }
 
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
@@ -728,7 +751,7 @@ export default function ScrollChoreographyCanvas({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       baseRadius = Math.min(width, height) * (isMobile ? 0.43 : 0.39);
-      lotusBrushes = buildCachedLotusBrushes(ctx, baseRadius);
+      lotusBrushes = buildCachedLotusBrushes(ctx, baseRadius, isMobile);
       bakedKarnika = bake3DKarnika(baseRadius, dpr);
 
       const vig = ctx.createRadialGradient(
@@ -744,6 +767,9 @@ export default function ScrollChoreographyCanvas({
       cachedVigGrad = vig;
 
       stringGeoms = computeSitarStringGeometries(width, height, 7);
+      canvas.dataset.dpr = dpr.toFixed(2);
+      canvas.dataset.mobileMode = isMobile ? "true" : "false";
+      canvas.dataset.maxGlitter = String(getGlitterParticleBudget(width));
       measureSectionOne();
       if (shouldWake) wakeLoop();
     };
@@ -800,10 +826,10 @@ export default function ScrollChoreographyCanvas({
             );
 
             sitarAudio.resumeContextsSync();
-            const ragaNote = getRagaNoteForStringIndex(strIdx);
-            sitarAudio.pluck(ragaNote, speedIntensity);
+            const kotoNote = getKotoNoteForStringIndex(strIdx);
+            sitarAudio.pluck(kotoNote, speedIntensity);
             canvas.dataset.audioEngine = sitarAudio.getLastEngineUsed();
-            onNotePluckedRef.current?.(ragaNote, "hover");
+            onNotePluckedRef.current?.(kotoNote, "hover");
             wakeLoop();
           }
         }
@@ -820,7 +846,16 @@ export default function ScrollChoreographyCanvas({
 
     const handleVisibility = () => {
       isTabVisible = !document.hidden;
-      if (isTabVisible) {
+      if (!isTabVisible) {
+        if (animationId) {
+          cancelAnimationFrame(animationId);
+          animationId = 0;
+        }
+        if (idleTimerId !== null) {
+          clearTimeout(idleTimerId);
+          idleTimerId = null;
+        }
+      } else {
         wakeLoop();
       }
     };
@@ -858,7 +893,7 @@ export default function ScrollChoreographyCanvas({
     };
 
     const drawLotusAndEmitGlitter = (
-      lotusVisible: boolean,
+      lotusOpacity: number,
       lotusCenterY: number,
       timeSec: number,
       allowEmit: boolean,
@@ -867,12 +902,13 @@ export default function ScrollChoreographyCanvas({
       const cx = width * 0.5;
       const cy = lotusCenterY;
       const isMobileViewport = width < 768;
-      const maxParticles = isMobileViewport ? 72 : 145;
+      const maxParticles = getGlitterParticleBudget(width);
+      const maxTierIdx = lotusState.tierCount - 1;
 
-      if (lotusVisible && lotusBrushes) {
+      if (lotusOpacity > 0.01 && lotusBrushes) {
         ctx.save();
         ctx.translate(cx, cy);
-        ctx.globalAlpha = isMobileViewport ? 0.42 : 0.66;
+        ctx.globalAlpha = (isMobileViewport ? 0.42 : 0.66) * lotusOpacity;
 
         ctx.fillStyle = lotusBrushes.outerShadow;
         ctx.beginPath();
@@ -881,7 +917,7 @@ export default function ScrollChoreographyCanvas({
 
         const outerTips: Array<{ x: number; y: number }> = [];
 
-        for (let tier = 0; tier < LOTUS_TIER_COUNTS.length; tier++) {
+        for (let tier = 0; tier < lotusState.tierCount; tier++) {
           for (let i = 0; i < lotusState.petals.length; i++) {
             const petal = lotusState.petals[i];
             if (petal.tier !== tier) continue;
@@ -895,7 +931,7 @@ export default function ScrollChoreographyCanvas({
                   idleBendY: 0,
                   sheenWave: 0,
                 }
-              : computePetalIdleMotion(timeSec, petal.tier, petal.theta, petal.compliance);
+              : computePetalIdleMotion(timeSec, petal.tier, petal.theta, petal.compliance, maxTierIdx);
 
             ctx.save();
             ctx.rotate(petal.theta);
@@ -904,7 +940,8 @@ export default function ScrollChoreographyCanvas({
               petal,
               baseRadius,
               idle,
-              lotusBrushes
+              lotusBrushes,
+              isMobileViewport
             );
             ctx.restore();
 
@@ -939,17 +976,19 @@ export default function ScrollChoreographyCanvas({
             }
           }
 
-          ctx.fillStyle = lotusBrushes.tierShadows[tier];
-          ctx.beginPath();
-          ctx.arc(0, 0, lotusBrushes.tierShadowRadii[tier], 0, Math.PI * 2);
-          ctx.fill();
+          if (lotusBrushes.tierShadows[tier]) {
+            ctx.fillStyle = lotusBrushes.tierShadows[tier];
+            ctx.beginPath();
+            ctx.arc(0, 0, lotusBrushes.tierShadowRadii[tier], 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
 
         if (
           allowEmit &&
           emitAmbientNow &&
           outerTips.length > 0 &&
-          glitterParticles.length < Math.min(maxParticles, isMobileViewport ? 14 : 24)
+          glitterParticles.length < Math.min(maxParticles, isMobileViewport ? 12 : 24)
         ) {
           const chosen = outerTips[ambientPetalCursor % outerTips.length];
           ambientPetalCursor = (ambientPetalCursor + 5) % outerTips.length;
@@ -976,7 +1015,9 @@ export default function ScrollChoreographyCanvas({
         ctx.restore();
       }
 
-      drawGlitterParticles(ctx, glitterParticles, 1);
+      if (glitterParticles.length > 0) {
+        drawGlitterParticles(ctx, glitterParticles, 1);
+      }
     };
 
     const drawSitarStrings = (reveal: number) => {
@@ -1143,14 +1184,19 @@ export default function ScrollChoreographyCanvas({
       const drawStart = performance.now();
       lastFrameTime = now;
 
-      if (!prefersReducedMotion && target.lotusVisible) {
+      const lotusActive = target.lotusOpacity > 0.01;
+      const sitarActive = currentSitarReveal > 0.01 || target.sitarReveal > 0.01;
+
+      if (!prefersReducedMotion && lotusActive) {
         lotusState = stepLotusWindBend(lotusState, smoothedScrollVel, dt);
       }
       if (glitterParticles.length > 0) {
-        glitterParticles = stepGlitterParticles(glitterParticles, dt, 9);
+        glitterParticles = stepGlitterParticles(glitterParticles, dt, width < 768 ? 6 : 9);
       }
 
-      stringWaves = stepStringWaves(stringWaves, dt);
+      if (sitarActive || anyWaveActive) {
+        stringWaves = stepStringWaves(stringWaves, dt);
+      }
 
       if (currentSitarReveal > 0.35 && Math.abs(scrollDelta) > 0.5) {
         scrollNoteAccumulator += Math.abs(scrollDelta);
@@ -1159,7 +1205,7 @@ export default function ScrollChoreographyCanvas({
           scrollNoteAccumulator = scrollNoteAccumulator % stepThresholdPx;
           lastScrollPluckTime = now;
 
-          const note = getRagaYamanNoteForStep(ragaStepIndex);
+          const note = getKotoNoteForStep(ragaStepIndex);
           ragaStepIndex += scrollDelta >= 0 ? 1 : -1;
 
           const intensity = clamp(0.8 + Math.abs(smoothedScrollVel) / 2100, 0.78, 1.24);
@@ -1178,32 +1224,38 @@ export default function ScrollChoreographyCanvas({
       }
 
       let emitAmbientNow = false;
-      if (target.lotusVisible && !prefersReducedMotion) {
+      if (lotusActive && !prefersReducedMotion) {
         ambientEmitAccum += dt;
-        if (ambientEmitAccum >= 0.32) {
+        if (ambientEmitAccum >= (width < 768 ? 0.45 : 0.32)) {
           ambientEmitAccum = 0;
           emitAmbientNow = true;
         }
       }
 
       let maxBend = 0;
-      for (let i = 0; i < lotusState.petals.length; i++) {
-        const p = lotusState.petals[i];
-        const b = Math.hypot(p.bendX, p.bendY);
-        if (b > maxBend) maxBend = b;
+      if (lotusActive) {
+        for (let i = 0; i < lotusState.petals.length; i++) {
+          const p = lotusState.petals[i];
+          const b = Math.hypot(p.bendX, p.bendY);
+          if (b > maxBend) maxBend = b;
+        }
       }
 
       const lotusCenterY = computeLotusCenterY(height, smoothScrollY);
 
-      drawBackground(target.lotusVisible, lotusCenterY, currentSitarReveal);
-      drawLotusAndEmitGlitter(
-        target.lotusVisible,
-        lotusCenterY,
-        timeSec,
-        !prefersReducedMotion,
-        emitAmbientNow
-      );
-      drawSitarStrings(currentSitarReveal);
+      drawBackground(lotusActive, lotusCenterY, currentSitarReveal);
+      if (lotusActive || glitterParticles.length > 0) {
+        drawLotusAndEmitGlitter(
+          target.lotusOpacity,
+          lotusCenterY,
+          timeSec,
+          !prefersReducedMotion && lotusActive,
+          emitAmbientNow
+        );
+      }
+      if (currentSitarReveal > 0.01) {
+        drawSitarStrings(currentSitarReveal);
+      }
 
       const drawElapsed = performance.now() - drawStart;
       smoothedDrawCostMs = smoothedDrawCostMs * 0.8 + drawElapsed * 0.2;
@@ -1213,7 +1265,7 @@ export default function ScrollChoreographyCanvas({
       canvas.dataset.lotusCenterY = lotusCenterY.toFixed(1);
       canvas.dataset.sitarReveal = currentSitarReveal.toFixed(2);
       canvas.dataset.lotusRotation = "0";
-      canvas.dataset.tierCount = String(LOTUS_TIER_COUNTS.length);
+      canvas.dataset.tierCount = String(lotusState.tierCount);
       canvas.dataset.petalCount = String(lotusState.petals.length);
       canvas.dataset.stamenCount = String(lotusState.stamens.length);
       canvas.dataset.maxBend = maxBend.toFixed(1);
@@ -1223,7 +1275,7 @@ export default function ScrollChoreographyCanvas({
       canvas.dataset.drawMs = smoothedDrawCostMs.toFixed(1);
 
       const canSleep =
-        (!target.lotusVisible || prefersReducedMotion) &&
+        (!lotusActive || prefersReducedMotion) &&
         !isActiveMotion &&
         maxBend < 0.06 &&
         glitterParticles.length === 0;

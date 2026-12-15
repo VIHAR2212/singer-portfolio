@@ -8,9 +8,14 @@ import type { Testimonial } from '@/components/ui/circular-testimonials';
 import MusicalPreloader from '@/components/MusicalPreloader';
 import HeroTrilingualTitle from '@/components/HeroTrilingualTitle';
 import ScrollChoreographyCanvas from '@/components/ScrollChoreographyCanvas';
-import { SwaraFeedbackBadge } from '@/components/SitarAudioControls';
+import DevotionalSanctumPlayer from '@/components/DevotionalSanctumPlayer';
+import LiveStageShowcase from '@/components/LiveStageShowcase';
 import { sitarAudio, type SitarAudioStatus } from '@/lib/sitar-audio';
-import type { RagaNote } from '@/lib/stage-choreography';
+import {
+  stepTrackProgressBySeconds,
+  type RagaNote,
+  type MehfilMoment,
+} from '@/lib/stage-choreography';
 
 const CircularTestimonials = dynamic(
   () => import('@/components/ui/circular-testimonials'),
@@ -252,76 +257,7 @@ function LuxuryReveal({
 
 
 
-class AmbientTanpuraEngine {
-  ctx: AudioContext | null = null;
-  masterGain: GainNode | null = null;
-  oscillators: OscillatorNode[] = [];
-  isPlaying: boolean = false;
-
-  init() {
-    if (!this.ctx && typeof window !== 'undefined') {
-      const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioContextClass();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
-      this.masterGain.connect(this.ctx.destination);
-    }
-  }
-
-  playDrone(baseFreq: number = 136.1) {
-    if (!this.ctx) this.init();
-    if (!this.ctx || !this.masterGain) return;
-
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
-    }
-
-    this.stopDrone();
-
-    // Sacred Tanpura string harmonics: Sa (root), Pa (fifth), Sa' (octave), Kharaj Sa (lower octave)
-    const harmonicRatios = [1.0, 1.4983, 2.0, 0.5];
-    const now = this.ctx.currentTime;
-
-    harmonicRatios.forEach((ratio, idx) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      const oscGain = this.ctx.createGain();
-
-      osc.type = idx === 1 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(baseFreq * ratio, now);
-      // Subtle natural chorus micro-detuning
-      osc.detune.setValueAtTime((idx - 1.5) * 2.8, now);
-
-      oscGain.gain.setValueAtTime(0.032 / (idx + 1), now);
-      osc.connect(oscGain);
-      oscGain.connect(this.masterGain);
-
-      osc.start();
-      this.oscillators.push(osc);
-    });
-
-    this.masterGain.gain.linearRampToValueAtTime(0.075, now + 1.8);
-    this.isPlaying = true;
-  }
-
-  stopDrone() {
-    if (!this.ctx || !this.masterGain) return;
-    const now = this.ctx.currentTime;
-    this.masterGain.gain.linearRampToValueAtTime(0.0001, now + 1.0);
-    setTimeout(() => {
-      this.oscillators.forEach(o => {
-        try {
-          o.stop();
-          o.disconnect();
-        } catch {
-          // Already stopped
-        }
-      });
-      this.oscillators = [];
-      this.isPlaying = false;
-    }, 1100);
-  }
-}
+const FEATURED_SONG_DURATION_SEC = 228;
 
 export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -333,32 +269,25 @@ export default function App() {
   const [isPlayingTrack, setIsPlayingTrack] = useState(false);
   const [audioProgress, setAudioProgress] = useState(0);
   const [loadAudioPlayer, setLoadAudioPlayer] = useState(false);
-  const tanpuraEngineRef = useRef<AmbientTanpuraEngine | null>(null);
   const audioIframeRef = useRef<HTMLIFrameElement>(null);
 
-  // Interactive Scroll & Hover Sitar Audio State (Tone.js)
+  // Interactive Scroll & Hover Koto / Mandolin Audio State
   const [sitarAudioStatus, setSitarAudioStatus] = useState<SitarAudioStatus>('locked');
-  const [activeSwara, setActiveSwara] = useState<RagaNote | null>(null);
-  const [swaraBadgeVisible, setSwaraBadgeVisible] = useState(false);
+  const [stringPluckActive, setStringPluckActive] = useState(false);
   const swaraTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const externalSitarPluckRef = useRef<((stringIndex: number, intensity?: number) => void) | null>(null);
 
-  const showSwaraFeedback = useCallback((note: RagaNote) => {
-    setActiveSwara(note);
-    setSwaraBadgeVisible(true);
-    if (swaraTimeoutRef.current) {
-      clearTimeout(swaraTimeoutRef.current);
-    }
-    swaraTimeoutRef.current = setTimeout(() => {
-      setSwaraBadgeVisible(false);
-    }, 1850);
-  }, []);
-
   const handleSitarNotePlucked = useCallback(
-    (note: RagaNote) => {
-      showSwaraFeedback(note);
+    (_note: RagaNote) => {
+      setStringPluckActive(true);
+      if (swaraTimeoutRef.current) {
+        clearTimeout(swaraTimeoutRef.current);
+      }
+      swaraTimeoutRef.current = setTimeout(() => {
+        setStringPluckActive(false);
+      }, 950);
     },
-    [showSwaraFeedback]
+    []
   );
 
   // Automatically initialize & unlock Tone.js + native Web Audio sitar engine silently on the very first trusted user gesture
@@ -406,6 +335,11 @@ export default function App() {
   // Gallery & Lightbox State
   const [activeLightboxIndex, setActiveLightboxIndex] = useState<number | null>(null);
   const [showVideoModal, setShowVideoModal] = useState(false);
+  const [activeLiveVideo, setActiveLiveVideo] = useState<{
+    title: string;
+    subtitle: string;
+    videoId: string;
+  } | null>(null);
 
   // Dynamic Stage Moments Gallery and Site Performance Settings
   const [stageMoments, setStageMoments] = useState<Testimonial[]>(ARCHIVE_TESTIMONIALS);
@@ -510,9 +444,7 @@ export default function App() {
       window.addEventListener('scroll', handleNativeScroll, { passive: true });
       return () => {
         window.removeEventListener('scroll', handleNativeScroll);
-        if (tanpuraEngineRef.current) {
-          tanpuraEngineRef.current.stopDrone();
-        }
+        sitarAudio.stopTanpura();
       };
     }
 
@@ -543,9 +475,7 @@ export default function App() {
       cancelAnimationFrame(animationFrameId);
       lenis.destroy();
       lenisRef.current = null;
-      if (tanpuraEngineRef.current) {
-        tanpuraEngineRef.current.stopDrone();
-      }
+      sitarAudio.stopTanpura();
     };
   }, []);
 
@@ -587,23 +517,74 @@ export default function App() {
     }, loadAudioPlayer ? 0 : 500);
   };
 
-  const openVideoModal = () => {
+  const seekAudioProgress = useCallback((nextPercent: number) => {
+    const clamped = Math.max(0, Math.min(100, nextPercent));
+    setAudioProgress(clamped);
+    const targetSec = Math.round((clamped / 100) * FEATURED_SONG_DURATION_SEC);
+    if (audioIframeRef.current?.contentWindow) {
+      audioIframeRef.current.contentWindow.postMessage(
+        JSON.stringify({
+          event: 'command',
+          func: 'seekTo',
+          args: [targetSec, true],
+        }),
+        '*'
+      );
+    }
+  }, []);
+
+  const skipAudioSeconds = useCallback(
+    (deltaSeconds: number) => {
+      setAudioProgress((prev) => {
+        const nextPercent = stepTrackProgressBySeconds(
+          prev,
+          deltaSeconds,
+          FEATURED_SONG_DURATION_SEC
+        );
+        const targetSec = Math.round((nextPercent / 100) * FEATURED_SONG_DURATION_SEC);
+        if (audioIframeRef.current?.contentWindow) {
+          audioIframeRef.current.contentWindow.postMessage(
+            JSON.stringify({
+              event: 'command',
+              func: 'seekTo',
+              args: [targetSec, true],
+            }),
+            '*'
+          );
+        }
+        return nextPercent;
+      });
+    },
+    []
+  );
+
+  const openVideoModal = (moment?: MehfilMoment) => {
     if (isPlayingTrack) {
       toggleAudioPlayback();
+    }
+    if (moment) {
+      setActiveLiveVideo({
+        title: moment.title,
+        subtitle: moment.venueSubtitle,
+        videoId: moment.videoId,
+      });
+    } else {
+      setActiveLiveVideo(null);
     }
     setShowVideoModal(true);
   };
 
   const toggleTanpuraAura = () => {
-    if (!tanpuraEngineRef.current) {
-      tanpuraEngineRef.current = new AmbientTanpuraEngine();
-    }
     if (auraActive) {
-      tanpuraEngineRef.current.stopDrone();
+      sitarAudio.stopTanpura();
       setAuraActive(false);
     } else {
-      tanpuraEngineRef.current.playDrone(currentTrack.frequencyHz);
-      setAuraActive(true);
+      const baseFreq = siteSettings.featuredSong?.frequencyHz || 146.83;
+      const started = sitarAudio.startTanpura(baseFreq);
+      setAuraActive(started);
+      if (started) {
+        setSitarAudioStatus(sitarAudio.getStatus());
+      }
     }
   };
 
@@ -611,8 +592,8 @@ export default function App() {
     setCurrentTrack(track);
     setIsPlayingTrack(true);
     setAudioProgress(8);
-    if (auraActive && tanpuraEngineRef.current) {
-      tanpuraEngineRef.current.playDrone(track.frequencyHz);
+    if (auraActive) {
+      sitarAudio.startTanpura(track.frequencyHz);
     }
   };
 
@@ -853,13 +834,12 @@ export default function App() {
           animation: goldBorderSheen 4.5s ease-in-out infinite;
         }
 
-        /* Double-bezel luxury card styling with restrained 2px lift, 0.98 press */
+        /* Solid high-contrast espresso card styling (zero backdrop-blur for locked 60fps mobile scrolling) */
         .luxury-card {
-          background: #0E0C0A;
-          border: 1px solid rgba(229, 190, 122, 0.16);
-          box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03), 0 20px 40px -15px rgba(0, 0, 0, 0.85);
+          background: rgba(18, 14, 10, 0.94);
+          border: 1px solid rgba(226, 193, 107, 0.2);
+          box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03), 0 18px 36px -14px rgba(0, 0, 0, 0.82);
           position: relative;
-          will-change: transform;
         }
 
         .luxury-card-hover {
@@ -971,10 +951,10 @@ export default function App() {
         className="fixed top-5 left-0 right-0 z-50 px-4 md:px-6 will-change-transform"
       >
         <div 
-          className={`max-w-6xl mx-auto px-5 md:px-8 py-3 flex items-center justify-between transition-all duration-400 rounded-none md:rounded-full ${
+          className={`max-w-6xl mx-auto px-5 md:px-8 py-3 flex items-center justify-between transition-all duration-400 rounded-none md:rounded-full backdrop-blur-[12px] ${
             isScrolled 
-              ? 'bg-[#14110e]/92 backdrop-blur-md border border-[#e2c16b]/25 shadow-2xl shadow-black/90 py-2.5' 
-              : 'bg-[#14110e]/75 backdrop-blur-sm border border-white/[0.08]'
+              ? 'bg-[rgba(18,14,10,0.92)] border border-[#e2c16b]/25 shadow-2xl shadow-black/90 py-2.5' 
+              : 'bg-[rgba(18,14,10,0.8)] border border-white/[0.08]'
           }`}
         >
           {/* Brand Logo Mark */}
@@ -1045,7 +1025,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -15 }}
             transition={{ duration: 0.25, ease: LUXURY_EASE }}
-            className="fixed inset-0 z-40 bg-[#14110e]/98 backdrop-blur-xl flex flex-col justify-between p-8 pt-28 lg:hidden"
+            className="fixed inset-0 z-40 bg-[rgba(18,14,10,0.97)] flex flex-col justify-between p-8 pt-28 lg:hidden"
           >
             <div className="space-y-6">
               <div className="flex items-center gap-2.5 text-xs uppercase tracking-[0.2em] text-[#E5BE7A] font-medium">
@@ -1458,104 +1438,27 @@ export default function App() {
           </div>
         </LuxuryReveal>
 
-        {/* Centered Luxury Master Deck (No Tracklist) */}
-        <div className="mt-12 max-w-xl mx-auto">
+        {/* Sacred Jharokha Devotional Sanctum Player */}
+        <div className="mt-10 sm:mt-12">
           <LuxuryReveal delay={0.08}>
-            <div className="luxury-card luxury-card-hover p-8 sm:p-10 space-y-8 relative overflow-hidden">
-              {/* Top Deck Info */}
-              <div className="flex items-center justify-between text-xs sm:text-[13px] font-mono border-b border-white/[0.08] pb-4">
-                <span className="text-[#E5BE7A] uppercase tracking-wider font-medium">
-                  Featured Devotional Song
-                </span>
-                <span className="text-[#E5BE7A] px-3 py-1 border border-[#E5BE7A]/30 text-xs font-mono bg-[#E5BE7A]/5 font-medium">
-                  Bhakti Sangeet
-                </span>
-              </div>
-
-              {/* Vinyl Disc & Rotating Visualizer */}
-              <div className="text-center space-y-6 py-4">
-                <div className="relative w-44 h-44 mx-auto flex items-center justify-center">
-                  
-                  {/* Vinyl Ring Simulation */}
-                  <div 
-                    className={`w-44 h-44 rounded-full border-2 border-white/10 p-1 flex items-center justify-center bg-gradient-to-tr from-[#14110E] via-[#231E18] to-[#14110E] shadow-2xl ${
-                      isPlayingTrack ? 'animate-spin' : ''
-                    }`}
-                    style={{ animationDuration: '6s' }}
-                  >
-                    <div className="w-32 h-32 rounded-full border border-white/10 flex items-center justify-center">
-                      <div className="w-16 h-16 rounded-full bg-[#E5BE7A]/20 border border-[#E5BE7A]/40 flex items-center justify-center text-[11px] font-mono text-[#E5BE7A] tracking-widest font-bold">
-                        SM AUDIO
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Central Play/Pause Action Button */}
-                  <div className="absolute inset-0 flex items-center justify-center">
-                    <button
-                      onClick={toggleAudioPlayback}
-                      className="w-14 h-14 bg-[#E5BE7A] text-[#090807] rounded-full flex items-center justify-center hover:bg-white hover:scale-105 active:scale-[0.98] transition-all duration-300 shadow-2xl shadow-black/90 focus:outline-none z-10"
-                      aria-label={isPlayingTrack ? "Pause Ram Aayenge" : "Play Ram Aayenge"}
-                    >
-                      {isPlayingTrack ? (
-                        <Pause className="w-6 h-6 fill-current" />
-                      ) : (
-                        <Play className="w-6 h-6 fill-current ml-0.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Title & Metadata */}
-                <div className="space-y-2">
-                  <h3 className="font-serif-luxury text-3xl sm:text-4xl text-[#F5EBDD] font-normal tracking-wide">
-                    {siteSettings.featuredSong?.title || "Ram Aayenge"}
-                  </h3>
-                  <div className="text-xs sm:text-sm tracking-widest text-[#E5BE7A] uppercase font-medium">
-                    Sonal Makwana
-                  </div>
-                  <div className="text-xs sm:text-[13px] text-[#A39888] font-mono">
-                    {siteSettings.featuredSong?.raag || "Devotional Bhajan · Bhakti Rasa"}
-                  </div>
-                </div>
-              </div>
-
-              {/* Progress Bar & Timing */}
-              <div className="space-y-2 pt-2">
-                <div className="w-full h-1.5 bg-white/10 overflow-hidden relative">
-                  <div 
-                    className="h-full bg-gradient-to-r from-[#C89B56] to-[#E5BE7A] transition-all duration-300"
-                    style={{ width: `${audioProgress}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-xs font-mono text-[#A39888]">
-                  <span className="flex items-center gap-1.5">
-                    {isPlayingTrack && (
-                      <span className="w-2 h-2 rounded-full bg-[#E5BE7A] animate-ping inline-block" />
-                    )}
-                    {isPlayingTrack ? 'Playing Audio' : 'Ready'}
-                  </span>
-                  <span>03:48</span>
-                </div>
-              </div>
-
-              {/* Narrative Explanation */}
-              <p className="text-xs sm:text-sm text-[#D8CDC0] font-light leading-relaxed border-t border-white/[0.08] pt-4 text-center">
-                {siteSettings.featuredSong?.subtitle || "A soulful devotional rendition sung with deep emotion, classical grace, and devotion by Sonal Makwana."}
-              </p>
-
-              {/* Tanpura Drone Control Button */}
-              <div className="flex items-center justify-between pt-2">
-                <button
-                  onClick={toggleTanpuraAura}
-                  className="flex items-center gap-2 text-xs sm:text-sm text-[#E5BE7A] hover:text-white hover:-translate-y-[1px] active:scale-[0.98] transition-all duration-300 font-medium"
-                >
-                  <Sliders className="w-4 h-4" />
-                  <span>{auraActive ? 'Mute Tanpura Drone' : 'Play Tanpura Drone'}</span>
-                </button>
-                <span className="text-xs font-mono text-[#A39888]">Acoustic Swar</span>
-              </div>
-            </div>
+            <DevotionalSanctumPlayer
+              title={siteSettings.featuredSong?.title || "Ram Aayenge"}
+              ragaLabel={siteSettings.featuredSong?.raag || "Bhairavi"}
+              artistName="Sonal Makwana"
+              subtitle={
+                siteSettings.featuredSong?.subtitle ||
+                "A soulful devotional rendition sung with deep emotion, classical grace, and devotion by Sonal Makwana."
+              }
+              durationSeconds={FEATURED_SONG_DURATION_SEC}
+              progressPercent={audioProgress}
+              isPlaying={isPlayingTrack}
+              auraActive={auraActive}
+              stringPluckActive={stringPluckActive}
+              onTogglePlay={toggleAudioPlayback}
+              onSeekPercent={seekAudioProgress}
+              onSkipSeconds={skipAudioSeconds}
+              onToggleTanpura={toggleTanpuraAura}
+            />
           </LuxuryReveal>
         </div>
       </section>
@@ -1652,42 +1555,12 @@ export default function App() {
           </div>
         </LuxuryReveal>
 
-        {/* Featured Video Frame with Letterbox Aspect */}
-        <LuxuryReveal delay={0.1}>
-          <div 
-            onClick={openVideoModal}
-            className="mt-12 luxury-card luxury-card-hover p-2.5 cursor-pointer group relative overflow-hidden active:scale-[0.98]"
-          >
-            <div className="relative aspect-[21/9] w-full overflow-hidden bg-[#14110E]">
-              <Image
-                src={siteSettings.livePerformance?.thumbnail?.replace(/\.(png|jpg)$/i, '.webp') || "/sonal-concert-stage.webp"}
-                alt="Sonal Makwana Live Concert Showcase"
-                fill
-                loading="lazy"
-                sizes="(max-width: 768px) 100vw, (max-width: 1200px) 90vw, 1200px"
-                className="object-cover filter contrast-110 brightness-85 group-hover:scale-[1.01] transition-transform duration-700 will-change-transform"
-              />
-              
-              {/* Center Play Reel Button */}
-              <div className="absolute inset-0 bg-black/40 flex flex-col items-center justify-center p-6 text-center">
-                <div className="w-16 h-16 bg-[#F5EBDD] text-[#090807] rounded-full flex items-center justify-center group-hover:scale-105 transition-transform duration-300 shadow-2xl">
-                  <Play className="w-6 h-6 fill-current ml-0.5 text-[#C89B56]" />
-                </div>
-                <span className="text-xs sm:text-sm uppercase tracking-[0.2em] text-[#F5EBDD] mt-4 font-medium">
-                  Watch Live Performance Video
-                </span>
-                <span className="text-xs text-[#E5BE7A] font-mono mt-1 font-medium">
-                  Live Stage Glimpse · Sonal Makwana
-                </span>
-              </div>
-
-              {/* Bottom Meta Overlay */}
-              <div className="absolute bottom-4 left-6 right-6 hidden sm:flex items-baseline justify-between text-xs uppercase tracking-[0.16em] text-white/90 font-mono bg-black/70 backdrop-blur-sm px-4 py-2.5 border border-white/10">
-                <span>Traditional Musical Ensemble</span>
-                <span className="text-[#E5BE7A] font-medium">Sonal Makwana Live in Concert</span>
-              </div>
-            </div>
-          </div>
+        {/* Responsive Stage Poster Showcase & Swipeable Mehfil Moments Strip (Zero preloaded video/iframe) */}
+        <LuxuryReveal delay={0.08}>
+          <LiveStageShowcase
+            onWatchReel={(moment) => openVideoModal(moment)}
+            defaultVideoId={siteSettings.livePerformance?.videoId}
+          />
         </LuxuryReveal>
       </section>
 
@@ -2096,13 +1969,6 @@ export default function App() {
       </footer>
       </main>
 
-      {/* Subtle Floating Bottom-Right Swara Feedback Badge */}
-      <SwaraFeedbackBadge
-        activeNote={activeSwara}
-        visible={swaraBadgeVisible}
-        audioStatus={sitarAudioStatus}
-      />
-
       {/* Lightbox Modal (Dynamically Loaded) */}
       {activeLightboxIndex !== null && (
         <LightboxModal
@@ -2122,14 +1988,14 @@ export default function App() {
         />
       )}
 
-      {/* Video Modal with Prominent Close Controls (Dynamically Loaded) */}
+      {/* Video Modal with Prominent Close Controls (Dynamically Loaded ONLY on click) */}
       {showVideoModal && (
         <VideoModal
           isOpen={showVideoModal}
           onClose={() => setShowVideoModal(false)}
-          title={siteSettings.livePerformance?.title}
-          subtitle={siteSettings.livePerformance?.subtitle}
-          videoId={siteSettings.livePerformance?.videoId}
+          title={activeLiveVideo?.title || siteSettings.livePerformance?.title}
+          subtitle={activeLiveVideo?.subtitle || siteSettings.livePerformance?.subtitle}
+          videoId={activeLiveVideo?.videoId || siteSettings.livePerformance?.videoId}
           channelUrl={siteSettings.livePerformance?.channelUrl}
         />
       )}
